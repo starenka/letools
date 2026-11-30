@@ -1,0 +1,38 @@
+#!/bin/bash
+#
+# xtrlock with fingerprint unlock. xtrlock itself has no PAM support, so run
+# it in the background and watch the sensor via fprintd-verify: a match kills
+# xtrlock, typing the password into xtrlock still works as usual.
+#
+#   xtrlock-pam
+#
+# Requires: xtrlock, fprintd (apt install xtrlock fprintd) with an enrolled
+# finger (fprintd-enroll). Needs bash >= 5.1 (wait -n with PIDs).
+
+out=$(mktemp) || exit 1
+xtrlock &
+lock=$!
+verify=
+
+# whichever way we leave, don't orphan xtrlock/fprintd-verify (which would
+# keep the sensor busy for the next lock)
+cleanup () {
+    [ -n "$verify" ] && kill "$verify" 2>/dev/null
+    kill "$lock" 2>/dev/null
+    rm -f "$out"
+}
+trap cleanup EXIT
+trap exit INT TERM HUP
+
+while kill -0 "$lock" 2>/dev/null; do
+    fprintd-verify >"$out" 2>&1 &
+    verify=$!
+    wait -n "$lock" "$verify"
+    # password unlock: xtrlock is gone, the EXIT trap stops the pending verify
+    kill -0 "$lock" 2>/dev/null || exit 0
+    if grep -q 'verify-match' "$out"; then
+        exit 0
+    fi
+    # no match / sensor error: brief pause so a broken fprintd can't spin us
+    sleep 1
+done

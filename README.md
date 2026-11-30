@@ -131,6 +131,23 @@ standalone.
 startup
 ```
 
+### xtrlock-pam
+
+`xtrlock` with fingerprint unlock. xtrlock has no PAM support (it only
+checks the password via `crypt()`), so this runs it in the background and
+loops on `fprintd-verify`: a match kills xtrlock, while typing your password
+into xtrlock still works as usual. Exiting either way also stops the pending
+`fprintd-verify`, so the sensor isn't left busy for the next lock.
+
+```
+xtrlock-pam
+```
+
+Requires `xtrlock` and `fprintd` (`apt install xtrlock fprintd`) with an
+enrolled finger (`fprintd-enroll`), and bash >= 5.1. xtrlock shows no
+feedback while waiting for the sensor, and anyone who can spoof a print can
+unlock, so it's weaker than password-only.
+
 ### weather
 
 Unobtrusive weather data fetcher for a fixed location — current temp, rain

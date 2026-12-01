@@ -9,18 +9,40 @@
 #   volume down | d           -2dB
 #   volume mute | m           toggle mute
 #   volume player-up | player-down
+#
+# Target sink: the default sink if it is RUNNING, else the first RUNNING sink
+# (e.g. bluetooth headphones when the default is still the dock), else the
+# default sink. Bluetooth sinks normally become default via the WirePlumber
+# rule in ~/.config/wireplumber/wireplumber.conf.d/51-bt-priority.conf, which
+# raises their priority.session above the dock's analog out (otherwise the
+# default sticks to the dock). That file is outside this repo; if lost,
+# recreate it:
+#   monitor.bluez.rules = [ { matches = [ { "node.name" = "~bluez_output.*" } ]
+#     actions = { update-props = { "priority.session" = 2000 } } } ]
+# then `systemctl --user restart wireplumber`.
 
 PLAYER=cantata
 
 
-# Raw `pactl list sinks` block for the current default sink, from its
-# header line down through (and including) its "Volume:" line.
-_get_sink_nfo () {
-    sink=$(pactl info | grep 'Default Sink:' | cut -d: -f2 | xargs)
-    echo "$(pactl list sinks | awk -v sink="$sink" '$0 ~ sink {flag=1} flag; /Volume:/ && flag {exit}')"
+# Name of the sink to control (see header): default if RUNNING, else first
+# RUNNING, else default.
+_target_sink () {
+    local def running
+    def=$(pactl get-default-sink)
+    running=$(pactl list short sinks | awk '$NF=="RUNNING" {print $2}')
+    if grep -qxF "$def" <<<"$running"; then echo "$def"
+    elif [ -n "$running" ]; then head -1 <<<"$running"
+    else echo "$def"; fi
 }
 
-# Current default-sink volume as e.g. "42%", or "42M" (M suffix) when muted.
+# Raw `pactl list sinks` block for the target sink, from its Name line down
+# through (and including) its "Volume:" line (Mute: comes in between).
+_get_sink_nfo () {
+    pactl list sinks | awk -v sink="$(_target_sink)" \
+        '$1=="Name:" && $2==sink {flag=1} flag; /Volume:/ && flag {exit}'
+}
+
+# Target-sink volume as e.g. "42%", or "42M" (M suffix) when muted.
 get-volume () {
     nfo=$(_get_sink_nfo)
     volume=$(echo "$nfo" | grep 'Volume' | cut -d '/' -f 4 | sed 's/ //g; s/%$//')
@@ -35,18 +57,18 @@ _get-volume () {
     echo "${volume%?}"
 }
 
-# +2dB, capped so it won't push the default sink above ~110%.
+# +2dB, capped so it won't push the target sink above ~110%.
 volume-up () {
-    [ "$(_get-volume)" -lt 110 ] && pactl -- set-sink-volume @DEFAULT_SINK@ +2dB
+    [ "$(_get-volume)" -lt 110 ] && pactl -- set-sink-volume "$(_target_sink)" +2dB
 }
 
 
 volume-down () {
-    pactl -- set-sink-volume @DEFAULT_SINK@ -2dB
+    pactl -- set-sink-volume "$(_target_sink)" -2dB
 }
 
 mute () {
-    pactl set-sink-mute @DEFAULT_SINK@ toggle
+    pactl set-sink-mute "$(_target_sink)" toggle
 }
 
 

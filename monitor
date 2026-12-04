@@ -12,6 +12,9 @@
 #   monitor integrated|i   turn on builtin display (aliases: b, d)
 #   monitor don             external on + builtin off, then awesome.restart()
 #   monitor doff             builtin on + external off, then awesome.restart()
+#   monitor watch           daemon: on dock/external connect run `don`, on
+#                           disconnect run `doff` (listens to udev DRM events;
+#                           needs DISPLAY, start it from your X autostart)
 
 BUILTIN_RES=${BUILTIN_RES:-1680x1050} # native is 1920x1200, but that's too small
 
@@ -30,7 +33,9 @@ fi
 # SSID (falls back to "auto" for unknown networks, e.g. wired/unlisted).
 get_external_res() {
     local CURRENT_SSID
-    CURRENT_SSID=$(nmcli -t -f type,name connection show --active | grep -i wireless | cut -d':' -f2)
+    CURRENT_SSID=$(nmcli -t -f type,name connection show --active | grep -i wireless | head -n1 | cut -d':' -f2)
+    # empty SSID (no Wi-Fi, e.g. wired via dock) is an invalid array subscript
+    [[ -z "$CURRENT_SSID" ]] && { echo auto; return; }
     echo "${WIFI_RES[$CURRENT_SSID]:-auto}"
 }
 
@@ -39,7 +44,9 @@ EXTERNAL_RES=$(get_external_res)
 # Ask the running AwesomeWM instance to restart (re-reads layout after an
 # xrandr output change).
 reload-awesome () {
-    echo 'awesome.restart()' | awesome-client
+    # awesome dies before replying, so awesome-client always logs a D-Bus
+    # NoReply error; it's expected, hide it
+    echo 'awesome.restart()' | awesome-client >/dev/null 2>&1
 }
 
 # Name of the connected external output (DisplayPort/HDMI), if any.
@@ -96,11 +103,31 @@ external-off-bulitin-on () {
     reload-awesome
 }
 
+# Watch DRM hotplug events and dock/undock automatically. Only reacts when
+# the external-connected state actually changes, so the xrandr/awesome
+# changes we make ourselves (which emit more events) can't cause a loop.
+watch-dock () {
+    local last=0 now=0 line
+    [[ -n "$(get-ext-dev)" ]] && last=1
+    udevadm monitor --udev --subsystem-match=drm | while read -r line; do
+        [[ "$line" == *change* ]] || continue
+        # debounce: let the burst of events settle, then drain the pipe
+        sleep 2
+        while read -r -t 0.2 line; do :; done
+        now=0
+        [[ -n "$(get-ext-dev)" ]] && now=1
+        [[ $now == "$last" ]] && continue
+        last=$now
+        if [[ $now == 1 ]]; then "$0" don; else "$0" doff; fi
+    done
+}
+
 case $1 in
+    watch) watch-dock; exit;;
     external) external-on; exit;;
     e) external-on; exit;;
     don) external-on-builtin-off; exit;;
-    doff) external-off-bulitin-on exit;;
+    doff) external-off-bulitin-on; exit;;
     integrated) builtin-on; exit;;
     i) builtin-on; exit;;
     b) builtin-on; exit;;

@@ -26,7 +26,7 @@ xset r rate 350 55
 # everything (ssh passphrases, root) stays in this single kitty window
 if ! ssh-add -l >/dev/null 2>&1; then
 	cowsay 'ssh passphrase:'
-	ssh-add ~/.ssh/id_ed25519 ~/.ssh/id_rsa
+	ssh-add ~/.ssh/id_ed25519 # ~/.ssh/id_rsa
 fi
 
 cowsay 'root passwd:'

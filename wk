@@ -350,7 +350,8 @@ def new_target(a: argparse.Namespace) -> tuple[str, Path]:
     if a.name is None:
         if a.dir:
             raise WkError("DIR needs a NAME")
-        return cwd.name, cwd
+        # dir names like .emacs.d aren't valid project names; derive one without the leading . / -
+        return cwd.name.lstrip(".-") or cwd.name, cwd
     project = Path(a.dir).expanduser() if a.dir else cwd / a.name
     return a.name, Path(os.path.abspath(cwd / project))
 

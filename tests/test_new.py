@@ -285,3 +285,11 @@ def test_old_init_zsh_is_not_a_project(env, shell, capsys):
     assert env.run("init", shell) == 1
     assert f"wk setup {shell}" in capsys.readouterr().err
     assert env.registry() == {} and not (env.projects / shell).exists()
+
+
+def test_name_derived_from_dotdir_strips_leading_dot(env, tmp_path, monkeypatch):
+    d = tmp_path / ".emacs.d"
+    d.mkdir()
+    monkeypatch.chdir(d)
+    assert env.run("init", "--bare") == 0
+    assert env.registry() == {"emacs.d": str(d)}

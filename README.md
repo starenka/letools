@@ -37,7 +37,12 @@ monitor external|e     # turn on external display
 monitor integrated|i   # turn on builtin display (aliases: b, d)
 monitor don            # external on + builtin off, then awesome.restart()
 monitor doff           # builtin on + external off, then awesome.restart()
+monitor watch          # daemon: run don/doff when the external output (dock) connects/disconnects
 ```
+
+`watch` listens to udev DRM hotplug events (`udevadm monitor`), debounces them
+and only acts when the external-connected state actually changes. It needs
+`DISPLAY`, so start it from your X autostart (e.g. awesome's `run_once` list).
 
 Override without editing the script: `BUILTIN_RES` sets the builtin panel's
 `xrandr --mode` (default `1680x1050`); `MONITOR_WIFI_RES="SSID1=RES1,SSID2=RES2"`

@@ -39,8 +39,6 @@ get_external_res() {
     echo "${WIFI_RES[$CURRENT_SSID]:-auto}"
 }
 
-EXTERNAL_RES=$(get_external_res)
-
 # Ask the running AwesomeWM instance to restart (re-reads layout after an
 # xrandr output change).
 reload-awesome () {
@@ -74,6 +72,8 @@ builtin-off () {
 }
 
 external-on () {
+    local EXTERNAL_RES
+    EXTERNAL_RES=$(get_external_res)
     if [[ "$EXTERNAL_RES" == auto ]]; then
         xrandr --output "$(get-ext-dev)" --auto
     else

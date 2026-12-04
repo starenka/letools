@@ -1,0 +1,3 @@
+# ruff config for wk and its tests (the other tools are extensionless scripts, which ruff skips)
+line-length = 120
+target-version = "py311"

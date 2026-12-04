@@ -153,6 +153,40 @@ enrolled finger (`fprintd-enroll`), and bash >= 5.1. xtrlock shows no
 feedback while waiting for the sensor, and anyone who can spoof a print can
 unlock, so it's weaker than password-only.
 
+### wk
+
+A named list of project directories on top of [uv](https://docs.astral.sh/uv/) (a
+virtualenvwrapper replacement): `workon NAME` (`wo`) to `cd` in and activate
+`.venv` (if any, so non-Python projects work too), and
+project-file templates (`.dir-locals.el`, `.envrc`). `wk` is a stdlib-only `uv run --script` file.
+
+```
+eval "$(wk setup zsh)"                       # in .zshrc: defines workon, wk wrapper, completion
+
+wk init foo                                 # ./foo + .venv (py 3.14) + registry + .dir-locals.el/.envrc from templates, then workon
+wk init foo -p 3.12 --init --install httpx  # specific interpreter, `uv init --bare`, packages
+wk init                                     # in an existing dir: register it, create .venv if missing
+wk init foo . -r requirements.txt           # name != dir name; pyproject.toml => `uv sync`
+wk init docs --bare                         # register only (no venv, no uv); templates still installed
+
+workon foo | wo foo | workon | workon -    # cd + activate; fzf picker; previous project (none: just deactivate)
+wk cd | wk path [NAME] | wk ls | wk show NAME | wk rename OLD NEW | wk rm NAME [--venv]
+wk alias NAME NEW                           # another name for the same project (wo NEW works too)
+wk template dir-locals|envrc [NAME|DIR] [--force]   # install a template into an existing project
+wk doctor
+```
+
+`workon`/`wo` are shell functions (from `wk setup`) because only your shell can change its own cwd
+and environment; everything else is the plain `wk` program.
+
+Registry: `$WK_HOME` (default `~/.local/share/wk`), one symlink `NAME -> project dir`.
+`WK_PYTHON` sets the default interpreter. `wk init` also installs `dir-locals.template.el` and
+`envrc.template` as `.dir-locals.el` / `.envrc` (placeholders `{{name}}`, `{{dir}}`), only if the
+file is absent, and adds them to `.git/info/exclude`; skip with `--no-emacs` / `--no-envrc`.
+Template lookup: `$WK_DIR_LOCALS` / `$WK_ENVRC`, then `~/.config/wk/{dir-locals.el,envrc}`, then the
+files next to the script. `wk` never runs `direnv allow`.
+Tests: `just test` (fake uv, no network).
+
 ### weather
 
 Unobtrusive weather data fetcher for a fixed location — current temp, rain

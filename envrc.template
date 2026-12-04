@@ -1,0 +1,14 @@
+# .envrc for {{name}} (direnv). Installed by `wk init` if absent; run `direnv allow` after editing.
+# Don't commit: it holds tokens.
+
+# inherit a parent directory's .envrc (shared Sentry credentials); no-op if none
+source_up_if_exists
+
+# Sentry CLI/API. Put URL/ORG/AUTH_TOKEN once in the parent .envrc, PROJECT per repo.
+# (SENTRY_DSN is the app's runtime key and belongs in .env, not here.)
+# export SENTRY_URL=https://sentry.example.com   # self-hosted only
+# export SENTRY_ORG=
+# export SENTRY_PROJECT={{name}}
+# export SENTRY_AUTH_TOKEN=
+
+# export EDITOR=nano

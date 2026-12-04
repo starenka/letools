@@ -1,0 +1,877 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""wk — named project directories: jump into one and activate its uv-managed .venv.
+
+A *project* is a named directory; several names may point at one. `workon NAME`
+(or `wo NAME`) is a shell function emitted by `wk setup`: it cd's into the project
+and activates `<dir>/.venv` if there is one, so it works for non-Python projects
+too. (It has to be a function: a child process can't change your shell's cwd.)
+
+    wk setup [zsh|bash]                      print shell integration (eval it)
+    wk init [NAME] [DIR] [options]           create/register a project
+    wk ls [--names]                          list projects
+    wk show NAME                             details of one project
+    wk path [NAME]                           print project dir (default: current)
+    wk alias NAME NEW                        another name for the same project
+    wk rename OLD NEW
+    wk rm NAME [--venv]                      unregister (never deletes the project)
+    wk template KIND [NAME|DIR] [--force]    install .dir-locals.el / .envrc from template
+    wk doctor                                sanity check
+
+Environment:
+    WK_HOME     registry dir (default: $XDG_DATA_HOME/wk or ~/.local/share/wk);
+                one symlink per project: NAME -> project dir
+    WK_PYTHON   default interpreter for new venvs (default: 3.14)
+    WK_UV       uv executable (default: uv)
+    WK_DIR_LOCALS, WK_ENVRC   template files (else ~/.config/wk/{dir-locals.el,envrc},
+                else dir-locals.template.el / envrc.template next to this script)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_PYTHON = "3.14"
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class WkError(Exception):
+    """User-facing error: printed as `wk: msg`, exit status 1."""
+
+
+# --------------------------------------------------------------------------
+# environment helpers
+# --------------------------------------------------------------------------
+
+
+def wk_home() -> Path:
+    """Registry directory: $WK_HOME, else $XDG_DATA_HOME/wk, else ~/.local/share/wk."""
+    if os.environ.get("WK_HOME"):
+        return Path(os.environ["WK_HOME"]).expanduser()
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "wk"
+
+
+def uv_bin() -> str:
+    """The uv executable ($WK_UV, default `uv`)."""
+    return os.environ.get("WK_UV", "uv")
+
+
+def default_python() -> str:
+    """Interpreter for new venvs ($WK_PYTHON, default DEFAULT_PYTHON)."""
+    return os.environ.get("WK_PYTHON") or DEFAULT_PYTHON
+
+
+def info(msg: str) -> None:
+    """Status message on stderr (stdout is reserved for data like paths)."""
+    print(msg, file=sys.stderr)
+
+
+def run_uv(*args: str, cwd: Path | None = None, capture: bool = False) -> str:
+    """Run uv; progress goes to our stderr. With CAPTURE, return its stdout instead. Raises WkError on failure."""
+    cmd = [uv_bin(), *args]
+    try:
+        # an activated/ephemeral venv (incl. the one `uv run --script` makes for us) must not leak into uv
+        child_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        res = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=child_env,
+            text=True,
+            stdout=subprocess.PIPE if capture else 2,  # uv progress -> our stderr
+            stderr=subprocess.PIPE if capture else None,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise WkError(f"`{uv_bin()}` not found (install uv or set WK_UV)") from None
+    if res.returncode != 0:
+        detail = (res.stderr or "").strip() if capture else ""
+        raise WkError(f"`{' '.join(cmd)}` failed ({res.returncode})" + (f": {detail}" if detail else ""))
+    return res.stdout if capture else ""
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write TEXT to PATH via a temp file + rename, keeping an existing file's mode."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        if path.exists():
+            os.chmod(tmp, path.stat().st_mode & 0o7777)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+# --------------------------------------------------------------------------
+# registry: $WK_HOME/NAME -> project dir (symlink)
+# --------------------------------------------------------------------------
+
+
+def check_name(name: str) -> str:
+    """Validate a project name; returns it."""
+    if not NAME_RE.match(name):
+        raise WkError(f"invalid project name {name!r} (use letters, digits, . _ - ; must not start with . or -)")
+    return name
+
+
+def reg_entries() -> dict[str, Path]:
+    """All registered projects as {name: target dir}, sorted by name. Dotfiles and non-symlinks are ignored."""
+    home = wk_home()
+    out: dict[str, Path] = {}
+    if not home.is_dir():
+        return out
+    for p in sorted(home.iterdir()):
+        if p.name.startswith(".") or not p.is_symlink():
+            continue
+        out[p.name] = Path(os.readlink(p))
+    return out
+
+
+def reg_get(name: str) -> Path:
+    """Target directory of NAME; raises WkError if unregistered."""
+    link = wk_home() / name
+    if not link.is_symlink():
+        raise WkError(f"no such project: {name}")
+    return Path(os.readlink(link))
+
+
+def same_dir(a: Path, b: Path) -> bool:
+    """True if A and B are the same directory after resolving symlinks."""
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def reg_add(name: str, target: Path, force: bool = False) -> bool:
+    """Register NAME -> TARGET. Returns True if the registry changed."""
+    check_name(name)
+    target = Path(os.path.abspath(target))
+    home = wk_home()
+    home.mkdir(parents=True, exist_ok=True)
+    link = home / name
+    if link.is_symlink():
+        cur = Path(os.readlink(link))
+        if same_dir(cur, target):
+            return False
+        if not force:
+            raise WkError(f"project {name!r} already registered -> {cur} (use --force to repoint)")
+        link.unlink()
+    elif link.exists():
+        raise WkError(f"{link} exists and is not a registry link")
+    link.symlink_to(target)
+    return True
+
+
+def reg_remove(name: str) -> Path:
+    """Unregister NAME (never touches the project); returns its former target."""
+    target = reg_get(name)
+    (wk_home() / name).unlink()
+    return target
+
+
+def aliases_of(name: str) -> list[str]:
+    """Other registered names that point at the same directory as NAME."""
+    target = reg_get(name)
+    return [n for n, t in reg_entries().items() if n != name and same_dir(t, target)]
+
+
+def project_from_cwd(cwd: Path | None = None) -> str | None:
+    """Name of the registered project containing CWD (deepest match wins)."""
+    here = os.path.realpath(cwd or Path.cwd())
+    best: tuple[int, str] | None = None
+    for name, target in reg_entries().items():
+        t = os.path.realpath(target)
+        inside = here == t or here.startswith(t.rstrip("/") + "/")
+        if inside and (best is None or len(t) > best[0]):
+            best = (len(t), name)
+    return best[1] if best else None
+
+
+# --------------------------------------------------------------------------
+# venv inspection
+# --------------------------------------------------------------------------
+
+
+def parse_cfg(path: Path) -> dict[str, str]:
+    """Parse a pyvenv.cfg-style `key = value` file; missing/unreadable file gives {}."""
+    cfg: dict[str, str] = {}
+    try:
+        text = path.read_text()
+    except OSError:
+        return cfg
+    for line in text.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            cfg[k.strip()] = v.strip()
+    return cfg
+
+
+def venv_python_version(venv: Path) -> str | None:
+    """Python version recorded in VENV/pyvenv.cfg (e.g. "3.14.2"), or None."""
+    cfg = parse_cfg(venv / "pyvenv.cfg")
+    raw = cfg.get("version_info") or cfg.get("version")
+    if not raw:
+        return None
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", raw)
+    if not m:
+        return None
+    return ".".join(g for g in m.groups() if g is not None)
+
+
+def has_venv(project: Path) -> bool:
+    """True if PROJECT/.venv looks like an activatable virtualenv."""
+    return (project / ".venv" / "bin" / "activate").is_file()
+
+
+def venv_healthy(venv: Path) -> bool:
+    """True if the venv's python resolves to an executable (dangling symlink => False)."""
+    py = venv / "bin" / "python"
+    return py.exists() and os.access(py, os.X_OK)  # follows symlinks: dangling => False
+
+
+def has_project_table(pyproject: Path) -> bool:
+    """True if PYPROJECT exists and has a [project] table (i.e. `uv sync` makes sense)."""
+    import tomllib
+
+    try:
+        return "project" in tomllib.loads(pyproject.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+
+
+def looks_python(project: Path) -> bool:
+    """True if PROJECT has files that suggest a Python project."""
+    return any((project / f).exists() for f in ("pyproject.toml", "requirements.txt", "setup.py", ".python-version"))
+
+
+# --------------------------------------------------------------------------
+# file templates (.dir-locals.el, .envrc): installed only if absent
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Template:
+    filename: str  # name inside the project
+    env: str  # env var overriding the template path
+    config: str  # name under $XDG_CONFIG_HOME/wk/
+    shipped: str  # name next to this script
+
+
+TEMPLATES = {
+    "dir-locals": Template(".dir-locals.el", "WK_DIR_LOCALS", "dir-locals.el", "dir-locals.template.el"),
+    "envrc": Template(".envrc", "WK_ENVRC", "envrc", "envrc.template"),
+}
+
+
+def find_template(t: Template) -> Path | None:
+    """First existing template: $ENV override, then ~/.config/wk/, then the one shipped next to this script."""
+    cands: list[Path] = []
+    if os.environ.get(t.env):
+        cands.append(Path(os.environ[t.env]).expanduser())
+    cfg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    cands.append(Path(cfg) / "wk" / t.config)
+    cands.append(Path(__file__).resolve().parent / t.shipped)
+    return next((c for c in cands if c.is_file()), None)
+
+
+def exclude_locally(project: Path, filename: str) -> bool:
+    """Add /FILENAME to the repo's .git/info/exclude (untracked, local) unless already ignored."""
+    if not (project / ".git").exists():
+        return False
+    try:
+        ignored = subprocess.run(
+            ["git", "-C", str(project), "check-ignore", "-q", filename],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        if ignored == 0:
+            return False
+        out = subprocess.run(
+            ["git", "-C", str(project), "rev-parse", "--git-path", "info/exclude"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return False
+    if out.returncode != 0:
+        return False
+    path = project / out.stdout.strip()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = path.read_text() if path.exists() else ""
+    path.write_text(old + ("" if old.endswith("\n") or not old else "\n") + "/" + filename + "\n")
+    return True
+
+
+def install_template(project: Path, name: str, kind: str, force: bool = False) -> str:
+    """Returns 'installed', 'exists' or 'no-template'."""
+    t = TEMPLATES[kind]
+    src = find_template(t)
+    if src is None:
+        return "no-template"
+    dest = project / t.filename
+    if dest.exists() and not force:
+        return "exists"
+    text = src.read_text().replace("{{name}}", name).replace("{{dir}}", str(project))
+    fresh = not dest.exists()
+    write_atomic(dest, text)
+    extra = ""
+    if fresh and exclude_locally(project, t.filename):
+        extra = " (added to .git/info/exclude)"
+    info(f"installed {dest}{extra}")
+    return "installed"
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+
+def new_target(a: argparse.Namespace) -> tuple[str, Path]:
+    """Project name and absolute directory from the positionals of `wk init [NAME] [DIR]`."""
+    cwd = Path.cwd()
+    if a.name is None:
+        if a.dir:
+            raise WkError("DIR needs a NAME")
+        return cwd.name, cwd
+    project = Path(a.dir).expanduser() if a.dir else cwd / a.name
+    return a.name, Path(os.path.abspath(cwd / project))
+
+
+def python_args(project: Path, requested: str | None) -> list[str]:
+    """The `-p X` for uv: what the user asked for, else defer to .python-version, else our default."""
+    if requested:
+        return ["-p", requested]
+    if (project / ".python-version").exists():
+        return []
+    return ["-p", default_python()]
+
+
+def create_venv(project: Path, a: argparse.Namespace) -> None:
+    """Create PROJECT/.venv: `uv sync` for a real pyproject project, a plain `uv venv` otherwise."""
+    pyargs = python_args(project, a.python)
+    if has_project_table(project / "pyproject.toml") and not a.no_sync:
+        # uv sync honours requires-python itself; only force an interpreter if the user asked
+        run_uv("sync", *(pyargs if a.python else []), cwd=project)
+        if has_venv(project):
+            return
+        # a project without dependencies may not get a venv from sync
+    run_uv("venv", *pyargs, ".venv", cwd=project)
+
+
+def setup_python(project: Path, a: argparse.Namespace) -> None:
+    """Python side of `wk init`: optional `uv init`, the venv, then requested packages.
+
+    A venv created here is removed again if anything below fails; a pre-existing one is never touched.
+    """
+    venv = project / ".venv"
+    pyproject = project / "pyproject.toml"
+    if a.init and not pyproject.exists():
+        run_uv("init", "--bare", "--no-workspace", "-p", a.python or default_python(), cwd=project)
+
+    created = False
+    try:
+        if has_venv(project):
+            info(f"keeping existing {venv}")
+        elif venv.exists():
+            raise WkError(f"{venv} exists but is not a virtualenv")
+        else:
+            created = True
+            create_venv(project, a)
+        py = str(venv / "bin" / "python")
+        if a.requirements:
+            run_uv(
+                "pip", "install", "--python", py, "-r", str(Path(a.requirements).expanduser().resolve()), cwd=project
+            )
+        if a.install:
+            run_uv("pip", "install", "--python", py, *a.install, cwd=project)
+    except BaseException:
+        if created:
+            shutil.rmtree(venv, ignore_errors=True)
+        raise
+
+
+def cmd_init(a: argparse.Namespace) -> int:
+    """`wk init`: create or adopt a project directory, set up its venv, register it, install templates."""
+    if a.name in ("zsh", "bash") and not a.dir:  # an old `eval "$(wk init zsh)"` must not silently make a project
+        raise WkError(
+            f"`wk init {a.name}` is now `wk setup {a.name}` (to make a project of that name: wk init {a.name} DIR)"
+        )
+    name, project = new_target(a)
+    check_name(name)
+    if a.bare and (a.init or a.install or a.requirements or a.python):
+        raise WkError("--bare can't be combined with --init/--install/-r/-p")
+
+    # refuse early on registry conflict, before creating anything
+    link = wk_home() / name
+    if link.is_symlink() and not same_dir(Path(os.readlink(link)), project) and not a.force:
+        raise WkError(f"project {name!r} already registered -> {os.readlink(link)} (use --force to repoint)")
+    if project.exists() and not project.is_dir():
+        raise WkError(f"{project} exists and is not a directory")
+
+    created_dir = not project.exists()
+    project.mkdir(parents=True, exist_ok=True)
+    try:
+        if not a.bare:
+            setup_python(project, a)
+    except BaseException:
+        if created_dir:
+            try:
+                project.rmdir()  # only succeeds while still empty
+            except OSError:
+                pass
+        raise
+
+    changed = reg_add(name, project, force=a.force)
+    info(f"{'registered' if changed else 'already registered'}: {name} -> {project}")
+    write_atomic(wk_home() / ".last", name + "\n")  # read back by the `wk init` shell wrapper
+    if not a.no_emacs:
+        install_template(project, name, "dir-locals")
+    if not a.no_envrc:
+        install_template(project, name, "envrc")
+    return 0
+
+
+def project_state(target: Path) -> str:
+    """One of: missing-dir, broken-venv, no-venv (python project lacking one), ok, "ok (no venv)"."""
+    if not target.is_dir():
+        return "missing-dir"
+    if has_venv(target):
+        return "ok" if venv_healthy(target / ".venv") else "broken-venv"
+    return "ok (no venv)" if not looks_python(target) else "no-venv"
+
+
+def cmd_ls(a: argparse.Namespace) -> int:
+    """`wk ls [--names]`."""
+    entries = reg_entries()
+    if a.names:
+        for name in entries:
+            print(name)
+        return 0
+    if not entries:
+        info("no projects (try `wk init`)")
+        return 0
+    rows = [("NAME", "PATH", "PYTHON", "STATE")]
+    for name, target in entries.items():
+        python = (venv_python_version(target / ".venv") or "-") if has_venv(target) else "-"
+        rows.append((name, str(target), python, project_state(target)))
+    widths = [max(len(row[i]) for row in rows) for i in range(3)]  # last column is left ragged
+    for name, path, python, state in rows:
+        print(f"{name:<{widths[0]}}  {path:<{widths[1]}}  {python:<{widths[2]}}  {state}")
+    return 0
+
+
+def cmd_show(a: argparse.Namespace) -> int:
+    """`wk show NAME`: describe one project."""
+    t = reg_get(a.name)
+    print(f"name:    {a.name}")
+    print(f"path:    {t}")
+    print(f"state:   {project_state(t)}")
+    if others := aliases_of(a.name):
+        print(f"aliases: {', '.join(others)}")
+    if has_venv(t):
+        print(f"venv:    {t / '.venv'}")
+        print(f"python:  {venv_python_version(t / '.venv') or 'unknown'}")
+    return 0
+
+
+def cmd_path(a: argparse.Namespace) -> int:
+    """`wk path [NAME]`: print the project dir; NAME defaults to $WK_PROJECT, then the project containing cwd."""
+    name = a.name or os.environ.get("WK_PROJECT") or project_from_cwd()
+    if not name:
+        raise WkError("not inside a registered project (give a NAME)")
+    print(reg_get(name))
+    return 0
+
+
+def cmd_last(a: argparse.Namespace) -> int:
+    """Hidden `wk last`: the name `wk init` registered most recently (the shell wrapper uses it to `workon` it)."""
+    f = wk_home() / ".last"
+    if a.clear:
+        try:
+            f.unlink()
+        except FileNotFoundError:
+            pass
+        return 0
+    try:
+        print(f.read_text().strip())
+    except FileNotFoundError:
+        return 1
+    return 0
+
+
+def cmd_rename(a: argparse.Namespace) -> int:
+    """`wk rename OLD NEW`."""
+    check_name(a.new)
+    t = reg_get(a.old)
+    if (wk_home() / a.new).is_symlink() or (wk_home() / a.new).exists():
+        raise WkError(f"{a.new!r} already exists")
+    reg_add(a.new, t)
+    reg_remove(a.old)
+    info(f"renamed {a.old} -> {a.new}")
+    return 0
+
+
+def cmd_alias(a: argparse.Namespace) -> int:
+    """`wk alias NAME NEW`: a second name for NAME's directory."""
+    target = reg_get(a.name)
+    existing = reg_entries().get(a.alias)
+    if existing is not None and not same_dir(existing, target):
+        raise WkError(f"{a.alias!r} is already registered -> {existing}")
+    if not reg_add(a.alias, target):
+        info(f"{a.alias} already points to {target}")
+        return 0
+    info(f"alias: {a.alias} -> {target}")
+    return 0
+
+
+def cmd_rm(a: argparse.Namespace) -> int:
+    """`wk rm NAME [--venv]`: unregister; refuses --venv while other names share the directory."""
+    t = reg_get(a.name)
+    if a.venv and (others := aliases_of(a.name)):
+        raise WkError(
+            f"{t} is also registered as {', '.join(others)}; "
+            f"refusing to delete the shared .venv (drop --venv, or rm the other names first)"
+        )
+    if a.venv:
+        venv = t / ".venv"
+        if venv.is_symlink():
+            venv.unlink()
+            info(f"removed link {venv}")
+        elif venv.is_dir():
+            shutil.rmtree(venv)
+            info(f"removed {venv}")
+    reg_remove(a.name)
+    info(f"unregistered {a.name} (project dir {t} untouched)")
+    return 0
+
+
+def cmd_template(a: argparse.Namespace) -> int:
+    """`wk template KIND [NAME|DIR]`: install .dir-locals.el / .envrc into a project if absent."""
+    target = a.target
+    if target is None:
+        name = os.environ.get("WK_PROJECT") or project_from_cwd()
+        if not name:
+            raise WkError("not inside a registered project (give NAME or DIR)")
+        project = reg_get(name)
+    elif (wk_home() / target).is_symlink():
+        name = target
+        project = reg_get(target)
+    else:
+        project = Path(os.path.abspath(Path(target).expanduser()))
+        if not project.is_dir():
+            raise WkError(f"{target!r} is neither a project name nor a directory")
+        name = project.name
+    res = install_template(project, name, a.kind, force=a.force)
+    if res == "no-template":
+        raise WkError(f"no {a.kind} template found (see $" + TEMPLATES[a.kind].env + ")")
+    if res == "exists":
+        info(f"{project / TEMPLATES[a.kind].filename} already exists (use --force to overwrite)")
+    return 0
+
+
+def project_problems(name: str, target: Path) -> list[str]:
+    """Human-readable problems (with a suggested fix) for one registered project."""
+    problems = []
+    match project_state(target):
+        case "missing-dir":
+            problems.append(f"{name}: project dir missing: {target}  (fix: wk rm {name})")
+        case "broken-venv":
+            problems.append(
+                f"{name}: .venv has a dangling/non-executable python"
+                f"  (fix: rm -r {target}/.venv; wk init {name} {target})"
+            )
+        case "no-venv":
+            problems.append(f"{name}: python-looking project without .venv  (fix: cd {target} && wk init)")
+    if has_venv(target):
+        venv = target / ".venv"
+        activate = (venv / "bin" / "activate").read_text(errors="replace")
+        if str(venv) not in activate and os.path.realpath(venv) not in activate:
+            problems.append(f"{name}: .venv was created at a different path (moved project?)  (fix: recreate it)")
+    return problems
+
+
+def cmd_doctor(a: argparse.Namespace) -> int:
+    """`wk doctor`: report registry/venv problems; exit 1 if any."""
+    entries = reg_entries()
+    problems = [msg for name, target in entries.items() for msg in project_problems(name, target)]
+    home = wk_home()
+    if home.is_dir():
+        problems += [
+            f"{p}: not a registry symlink"
+            for p in sorted(home.iterdir())
+            if not p.name.startswith(".") and not p.is_symlink()
+        ]
+    for msg in problems:
+        print(msg)
+    if not problems:
+        info(f"{len(entries)} project(s), all fine")
+    return 1 if problems else 0
+
+
+# --------------------------------------------------------------------------
+# shell integration
+# --------------------------------------------------------------------------
+
+# Subcommands offered by tab completion (`cd` is only handled by the shell wrapper), and the
+# ones whose first argument is a project name.
+COMMANDS = "init ls show path cd alias rename rm template doctor setup"
+NAME_COMMANDS = "show path cd alias rename rm template"
+
+SHELL_COMMON = r"""
+# --- wk shell integration (generated by `wk setup`) ---
+_wk_home="${WK_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/wk}"
+
+workon() {
+    local name dir prev
+    if [ $# -eq 0 ]; then
+        if command -v fzf >/dev/null 2>&1; then
+            name=$(command wk ls --names | fzf --prompt='workon> ') || return 1
+        else
+            command wk ls
+            return 0
+        fi
+    else
+        name=$1
+    fi
+    if [ "$name" = "-" ]; then
+        name=${_WK_PREV:-}
+        if [ -z "$name" ]; then
+            # nothing to go back to: just leave the current project's venv (a second `workon -` returns to it)
+            if [ -n "${VIRTUAL_ENV:-}" ] && type deactivate >/dev/null 2>&1; then deactivate; fi
+            if [ -n "${WK_PROJECT:-}" ]; then _WK_PREV=$WK_PROJECT; fi
+            unset WK_PROJECT
+            return 0
+        fi
+    fi
+    dir=$(readlink -- "$_wk_home/$name" 2>/dev/null) || { echo "workon: no such project: $name" >&2; return 1; }
+    [ -d "$dir" ] || { echo "workon: project dir missing: $dir" >&2; return 1; }
+    prev=${WK_PROJECT:-}
+    if [ -n "${VIRTUAL_ENV:-}" ] && type deactivate >/dev/null 2>&1; then
+        deactivate
+    fi
+    cd -- "$dir" || return 1
+    if [ -f .venv/bin/activate ]; then
+        . .venv/bin/activate
+    fi
+    if [ -n "$prev" ] && [ "$prev" != "$name" ]; then _WK_PREV=$prev; fi
+    export WK_PROJECT=$name
+}
+
+# `function` form: unlike `wo() {}` it still parses when an old `alias wo=workon` exists
+unalias wo 2>/dev/null
+function wo { workon "$@"; }
+
+wk() {
+    local d n
+    case "${1:-}" in
+        cd)
+            shift
+            d=$(command wk path "$@") || return 1
+            cd -- "$d"
+            ;;
+        init)
+            rm -f -- "$_wk_home/.last"
+            command wk "$@" || return $?
+            n=$(command wk last 2>/dev/null) && [ -n "$n" ] && workon "$n"
+            ;;
+        *)
+            command wk "$@"
+            ;;
+    esac
+}
+"""
+
+ZSH_COMPLETION = r"""
+_wk_names() {
+    local -a names
+    names=("$_wk_home"/*(N@:t))
+    compadd -a names
+}
+_workon() { _wk_names }
+_wk() {
+    if (( CURRENT == 2 )); then
+        compadd @COMMANDS@
+    else
+        case "$words[2]" in
+            @NAME_COMMANDS_PIPED@) (( CURRENT == 3 )) && _wk_names ;;
+            init) _files -/ ;;
+        esac
+    fi
+}
+if (( $+functions[compdef] )); then
+    compdef _workon workon
+    compdef _workon wo
+    compdef _wk wk
+fi
+"""
+
+BASH_COMPLETION = r"""
+_wk_names() {
+    local f
+    for f in "$_wk_home"/*; do
+        [ -L "$f" ] && printf '%s\n' "${f##*/}"
+    done
+}
+_workon_complete() {
+    COMPREPLY=($(compgen -W "$(_wk_names)" -- "${COMP_WORDS[COMP_CWORD]}"))
+}
+_wk_complete() {
+    local cur=${COMP_WORDS[COMP_CWORD]}
+    if [ "$COMP_CWORD" -eq 1 ]; then
+        COMPREPLY=($(compgen -W "@COMMANDS@" -- "$cur"))
+    else
+        case "${COMP_WORDS[1]}" in
+            @NAME_COMMANDS_PIPED@)
+                [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_wk_names)" -- "$cur")) ;;
+            init) COMPREPLY=($(compgen -d -- "$cur")) ;;
+        esac
+    fi
+}
+complete -F _workon_complete workon
+complete -F _workon_complete wo
+complete -F _wk_complete wk
+"""
+
+
+def cmd_setup(a: argparse.Namespace) -> int:
+    """`wk setup [SHELL]`: print the shell integration for eval."""
+    shell = a.shell or Path(os.environ.get("SHELL", "")).name
+    if shell not in ("zsh", "bash"):
+        raise WkError("shell must be zsh or bash (pass it explicitly)")
+    completion = ZSH_COMPLETION if shell == "zsh" else BASH_COMPLETION
+    completion = completion.replace("@COMMANDS@", COMMANDS).replace(
+        "@NAME_COMMANDS_PIPED@", NAME_COMMANDS.replace(" ", "|")
+    )
+    sys.stdout.write(SHELL_COMMON + completion)
+    return 0
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """argparse setup, one subparser per command."""
+    p = argparse.ArgumentParser(
+        prog="wk",
+        description=(
+            "Keep a named list of project directories and jump between them.\n"
+            "\n"
+            "`workon NAME` (or `wo NAME`) cd's into a project and activates its .venv. `wk init` creates or adopts\n"
+            "a project: makes its uv .venv, registers it, and bootstraps .envrc and .dir-locals.el from templates\n"
+            "(only if they don't exist yet). `workon` is a shell function, set up\n"
+            'once with: eval "$(wk setup zsh)"'
+        ),
+        epilog=(
+            "examples:\n"
+            "  wk init foo                  new project ./foo with a .venv, then workon it\n"
+            "  wk init                      register the current directory under its own name\n"
+            "  workon foo                  cd + activate (no argument: pick with fzf, '-': previous project)\n"
+            "  wk alias foo f              a second name for the same project\n"
+            "  wk ls                       list projects and their state"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = p.add_subparsers(dest="cmd", title="commands", metavar="COMMAND")
+
+    s = sub.add_parser("setup", help='print shell integration; use: eval "$(wk setup zsh)"')
+    s.add_argument("shell", nargs="?", choices=["zsh", "bash"])
+    s.set_defaults(fn=cmd_setup)
+
+    s = sub.add_parser("init", help="create/adopt a project; bootstraps .venv, .envrc, .dir-locals.el")
+    s.add_argument("name", nargs="?", help="project name (default: current dir name)")
+    s.add_argument("dir", nargs="?", help="project dir (default: ./NAME, or cwd when NAME is omitted)")
+    s.add_argument("-p", "--python", help=f"interpreter for uv venv (default: .python-version, else {DEFAULT_PYTHON})")
+    s.add_argument("--bare", action="store_true", help="no venv; just register the directory")
+    s.add_argument("--init", action="store_true", help="run `uv init --bare` if there is no pyproject.toml")
+    s.add_argument("--install", nargs="+", metavar="PKG", help="install packages into the venv")
+    s.add_argument("-r", "--requirements", metavar="FILE", help="install from requirements file")
+    s.add_argument(
+        "--no-sync", action="store_true", help="don't `uv sync` an existing pyproject.toml; just create the venv"
+    )
+    s.add_argument("--no-emacs", action="store_true", help="don't install .dir-locals.el from the template")
+    s.add_argument("--no-envrc", action="store_true", help="don't install .envrc from the template")
+    s.add_argument("--force", action="store_true", help="repoint an already registered name")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("ls", help="list projects")
+    s.add_argument("--names", action="store_true", help="names only (for scripts/completion)")
+    s.set_defaults(fn=cmd_ls)
+
+    s = sub.add_parser("show", help="describe a project")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("path", help="print the project dir")
+    s.add_argument("name", nargs="?")
+    s.set_defaults(fn=cmd_path)
+
+    s = sub.add_parser(
+        "last", help="(internal) name of the last project `wk init` registered; used by the shell wrapper"
+    )
+    s.add_argument("--clear", action="store_true")
+    s.set_defaults(fn=cmd_last)
+
+    s = sub.add_parser("rename", help="rename a project")
+    s.add_argument("old")
+    s.add_argument("new")
+    s.set_defaults(fn=cmd_rename)
+
+    s = sub.add_parser("alias", help="register another name for an existing project")
+    s.add_argument("name", help="existing project")
+    s.add_argument("alias", help="additional name for the same directory")
+    s.set_defaults(fn=cmd_alias)
+
+    s = sub.add_parser("rm", help="unregister a project (project dir is never deleted)")
+    s.add_argument("name")
+    s.add_argument("--venv", action="store_true", help="also delete <project>/.venv")
+    s.set_defaults(fn=cmd_rm)
+
+    s = sub.add_parser("template", help="install .dir-locals.el / .envrc from the template (if absent)")
+    s.add_argument("kind", choices=sorted(TEMPLATES))
+    s.add_argument("target", nargs="?", help="project name or directory (default: current project)")
+    s.add_argument("--force", action="store_true", help="overwrite an existing file")
+    s.set_defaults(fn=cmd_template)
+
+    s = sub.add_parser("doctor", help="check registry and venvs")
+    s.set_defaults(fn=cmd_doctor)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point; returns the exit status."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd is None:  # bare `wk`
+        parser.print_help()
+        return 0
+    try:
+        return args.fn(args)
+    except WkError as e:
+        print(f"wk: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

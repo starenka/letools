@@ -1,4 +1,4 @@
-tools := "alarm brightness monitor player rae_wotd repls startup trello volume weather xtrlock-pam"
+tools := "alarm brightness monitor player rae_wotd repls startup trello volume weather wk xtrlock-pam"
 bin_dir := env_var('HOME') / "bin"
 
 default:
@@ -11,3 +11,7 @@ install:
         ln -sf {{justfile_directory()}}/$f {{bin_dir}}/$f; \
         echo "linked {{bin_dir}}/$f -> {{justfile_directory()}}/$f"; \
     done
+
+# run the test suite (wk; uses a fake uv, no network)
+test:
+    uv run --offline --with pytest pytest -q tests

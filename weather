@@ -14,13 +14,14 @@ Output schema (stable across providers):
   "stale_since": "14:17",  # only present when stale=true: when this data was fetched
   "current": {"temp_c": 21.4, "precip_prob_pct": 10 | null, "precip_mm": 0.0, "snow_mm": 0.0},
   "hourly": [
-    {"time": "14–15", "temp_c": 21.4, "precip_prob_pct": 10 | null, "precip_mm": 0.0, "snow_mm": 0.0},
+    {"time": "14", "temp_c": 21.4, "precip_prob_pct": 10 | null, "precip_mm": 0.0, "snow_mm": 0.0},
     ...
   ]
 }
 
-snow_mm is scraped from every provider but not meant to be surfaced by the
-widget - it's approximate for meteosource (no dedicated field, derived from
+"time" is the start hour of the one-hour interval ("14" = 14-15).
+precip_mm is total wet precipitation (rain + snow water equivalent); snow_mm
+is the snowfall part, which the widget uses to flag snow. It's approximate for meteosource (no dedicated field, derived from
 whether the reported precip type is a snow variant) and a genuine decoded
 grid for aladin (SURFSNOWFALL) and open-meteo (snowfall, cm->mm).
 
@@ -65,9 +66,8 @@ HOURS_AHEAD = 12
 
 
 def hourly_interval_label(end: datetime) -> str:
-    """Return the one-hour interval ending at an hourly precipitation timestamp."""
-    start = end - timedelta(hours=1)
-    return f"{start:%H}–{end:%H}"
+    """Label the one-hour interval ending at `end` by its start hour ("12" = 12-13)."""
+    return f"{end - timedelta(hours=1):%H}"
 
 
 def http_get_json(url: str, params: dict, headers: dict | None = None) -> dict:
@@ -100,8 +100,7 @@ def fetch_open_meteo(lat: float, lon: float, tz: str, config: dict) -> dict:
         (i for i, t in enumerate(times) if datetime.fromisoformat(t) > now_hour), len(times)
     )
 
-    # snowfall is reported in cm; scraped only (not surfaced by the widget) -
-    # keep it in the same mm-ish scale as precip_mm for consistency.
+    # snowfall is reported in cm; keep it in the same mm-ish scale as precip_mm for consistency.
     hourly = [
         {
             "time": hourly_interval_label(datetime.fromisoformat(times[i])),

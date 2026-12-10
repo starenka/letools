@@ -73,6 +73,43 @@ volume mute | m         # toggle mute
 volume player-up | player-down
 ```
 
+### torrent
+
+`transmission-remote` wrapper for a Transmission daemon on another machine.
+
+```
+torrent add URL|FILE...   # magnet/http(s) URL, or a .torrent path (uploaded)
+torrent list              # torrents with progress (default; aliases: ls, l)
+```
+
+Configure via environment, or copy `torrent.env.example` to `torrent.env` (next to the script, git-ignored) so it works from any directory:
+
+```
+export TRANSMISSION_HOST='https://host:9999'   # "/transmission" appended if missing
+export TRANSMISSION_AUTH='user:password'       # passed via TR_AUTH + -ne, never on the command line
+```
+
+If the daemon is served on a LAN-only HTTPS name and `torrent` times out, the name is resolving to the
+public address (the router does not loop LAN traffic back, no hairpin NAT). The name must resolve to the
+server's LAN address on this machine:
+
+```
+getent hosts <name>                  # must print the LAN address, not the public one
+dig +short @<router> <name>          # what the router answers (split DNS entry on the router)
+```
+
+With systemd-resolved and hard-coded global DNS servers (`DNS=` in `resolved.conf`) the public answer can
+win a race and get cached, so route just that name to the router on the active link, and flush:
+
+```
+nmcli con mod "<connection>" ipv4.dns <router> ipv4.dns-search '~<name>'
+nmcli con up "<connection>"; resolvectl flush-caches
+resolvectl domain <iface>            # lists ~<name>
+```
+
+(or one `/etc/hosts` line `<server LAN IP> <name>`). The router side and the server's TLS setup are
+documented in the infra repo, `roles/transmission/README.md`.
+
 ### alarm
 
 Schedules a `notify-send` notification for a future time via a transient

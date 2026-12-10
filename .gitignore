@@ -7,3 +7,6 @@ __pycache__/
 
 # trello: holds API key + token
 /trello.toml
+
+# torrent: holds daemon credentials
+/torrent.env

@@ -1,4 +1,4 @@
-tools := "alarm brightness monitor player rae_wotd repls startup trello volume weather wk xtrlock-pam"
+tools := "alarm brightness monitor player rae_wotd repls startup torrent trello volume weather wk xtrlock-pam"
 bin_dir := env_var('HOME') / "bin"
 
 default:

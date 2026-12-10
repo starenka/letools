@@ -1,0 +1,55 @@
+#!/bin/bash
+#
+# Thin wrapper around transmission-remote for a Transmission daemon running
+# on another machine.
+#
+#   torrent add TARGET...    TARGET is a magnet/http(s) URL or a path to a
+#                            .torrent file (uploaded to the daemon)
+#   torrent list | ls | l    list torrents with progress (default command)
+#
+# Connection settings come from the environment, or else from `torrent.env`
+# next to this script (symlinks resolved; see torrent.env.example), so it works
+# from any directory without direnv:
+#   TRANSMISSION_HOST   daemon URL or host:port, e.g. https://example.org:9999
+#             ("/transmission/" is appended to a bare URL)
+#   TRANSMISSION_AUTH   user:password  (handed to transmission-remote via the
+#             TR_AUTH env var + -ne, so the password never shows up in `ps`)
+#
+# "Timeout was reached" on a LAN-only HTTPS name: the name resolves to the public address instead of
+# the server's LAN one (no hairpin NAT on the router). Check `getent hosts <name>`; fix with split DNS
+# on the router and a routing domain for the name on this machine's link (see README.md, torrent).
+
+set -euo pipefail
+
+conf=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/torrent.env
+# shellcheck disable=SC1090
+[ -r "$conf" ] && . "$conf"
+
+: "${TRANSMISSION_HOST:?TRANSMISSION_HOST is not set (e.g. https://host:9999)}"
+host=$TRANSMISSION_HOST
+# bare http(s)://host:port -> add the RPC base path
+if [[ $host =~ ^https?://[^/]+/?$ ]]; then host=${host%/}/transmission; fi
+
+tr () {
+    local auth=()
+    [ -n "${TRANSMISSION_AUTH:-}" ] && auth=(-ne)
+    TR_AUTH=${TRANSMISSION_AUTH:-} transmission-remote "$host" "${auth[@]}" "$@"
+}
+
+cmd_add () {
+    [ $# -gt 0 ] || { echo "usage: torrent add URL|FILE..." >&2; exit 2; }
+    local t rc=0
+    for t in "$@"; do
+        if [[ $t =~ ^(magnet:|https?://) ]]; then :
+        elif [ -f "$t" ]; then :
+        else echo "torrent: not a URL or existing file: $t" >&2; rc=1; continue; fi
+        tr -a "$t" || rc=1
+    done
+    return $rc
+}
+
+case "${1:-list}" in
+    add|a)          shift; cmd_add "$@" ;;
+    list|ls|l)      tr -l ;;
+    *)              echo "usage: torrent add URL|FILE... | torrent list" >&2; exit 2 ;;
+esac

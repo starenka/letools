@@ -45,6 +45,9 @@ reload-awesome () {
     # awesome dies before replying, so awesome-client always logs a D-Bus
     # NoReply error; it's expected, hide it
     echo 'awesome.restart()' | awesome-client >/dev/null 2>&1
+    # a running lock keeps its old pointer grab/window across the xrandr
+    # change (no cursor); have it restart xtrlock
+    pkill -USR1 -x xtrlock-pam
 }
 
 # Name of the connected external output (DisplayPort/HDMI), if any.

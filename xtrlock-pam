@@ -8,6 +8,10 @@
 #
 # Requires: xtrlock, fprintd (apt install xtrlock fprintd) with an enrolled
 # finger (fprintd-enroll). Needs bash >= 5.1 (wait -n with PIDs).
+#
+# SIGUSR1 restarts xtrlock (the fingerprint loop keeps running). After an
+# xrandr change (dock/undock while locked) xtrlock keeps its old window and
+# pointer grab, so the cursor is gone; `monitor` sends this after switching.
 
 out=$(mktemp) || exit 1
 xtrlock &
@@ -21,13 +25,25 @@ cleanup () {
     kill "$lock" 2>/dev/null
     rm -f "$out"
 }
+restart=
 trap cleanup EXIT
+trap 'restart=1; kill "$lock" 2>/dev/null' USR1
 trap exit INT TERM HUP
 
-while kill -0 "$lock" 2>/dev/null; do
+# $restart: the signal killed xtrlock between waits; still a restart, not an unlock
+while [ -n "$restart" ] || kill -0 "$lock" 2>/dev/null; do
     fprintd-verify >"$out" 2>&1 &
     verify=$!
     wait -n "$lock" "$verify"
+    if [ -n "$restart" ]; then
+        # screen layout changed: replace xtrlock, not a real unlock
+        restart=
+        wait "$lock" 2>/dev/null
+        kill "$verify" 2>/dev/null
+        xtrlock &
+        lock=$!
+        continue
+    fi
     # password unlock: xtrlock is gone, the EXIT trap stops the pending verify
     kill -0 "$lock" 2>/dev/null || exit 0
     if grep -q 'verify-match' "$out"; then

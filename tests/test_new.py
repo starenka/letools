@@ -293,3 +293,10 @@ def test_name_derived_from_dotdir_strips_leading_dot(env, tmp_path, monkeypatch)
     monkeypatch.chdir(d)
     assert env.run("init", "--bare") == 0
     assert env.registry() == {"emacs.d": str(d)}
+
+
+def test_lone_path_is_a_dir(env, tmp_path):
+    d = tmp_path / ".emacs.d"
+    d.mkdir()
+    assert env.run("init", str(d), "--bare") == 0
+    assert env.registry() == {"emacs.d": str(d)}

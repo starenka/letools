@@ -347,6 +347,11 @@ def install_template(project: Path, name: str, kind: str, force: bool = False) -
 def new_target(a: argparse.Namespace) -> tuple[str, Path]:
     """Project name and absolute directory from the positionals of `wk init [NAME] [DIR]`."""
     cwd = Path.cwd()
+    if a.name and a.dir is None and (os.sep in a.name or a.name[0] in ".~"):
+        # `wk init ~/.emacs.d` / `wk init .emacs.d`: a lone existing dir is the DIR; name = its basename sans leading . / -
+        as_dir = Path(os.path.abspath(cwd / Path(a.name).expanduser()))
+        if as_dir.is_dir():
+            return as_dir.name.lstrip(".-") or as_dir.name, as_dir
     if a.name is None:
         if a.dir:
             raise WkError("DIR needs a NAME")

@@ -106,7 +106,7 @@ def test_rename_conflict_and_invalid(env, capsys):
     mk(env, "a")
     mk(env, "b")
     assert env.run("rename", "a", "b") == 1
-    assert env.run("rename", "a", ".x") == 1
+    assert env.run("rename", "a", "a b") == 1
     assert env.run("rename", "zzz", "c") == 1
     assert set(env.registry()) == {"a", "b"}
 
@@ -197,7 +197,7 @@ def test_alias_errors(env):
     mk(env, "a")
     mk(env, "c")
     assert env.run("alias", "a", "c") == 1  # taken by another dir
-    assert env.run("alias", "a", ".x") == 1  # invalid name
+    assert env.run("alias", "a", "a b") == 1  # invalid name
     assert env.run("alias", "nope", "d") == 1  # unknown project
 
 

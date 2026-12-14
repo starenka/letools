@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_PYTHON = "3.14"
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+NAME_RE = re.compile(r"^(?!\.\.?$)[A-Za-z0-9.][A-Za-z0-9._-]*$")
 
 
 class WkError(Exception):
@@ -128,7 +128,7 @@ def write_atomic(path: Path, text: str) -> None:
 def check_name(name: str) -> str:
     """Validate a project name; returns it."""
     if not NAME_RE.match(name):
-        raise WkError(f"invalid project name {name!r} (use letters, digits, . _ - ; must not start with . or -)")
+        raise WkError(f"invalid project name {name!r} (use letters, digits, . _ - ; must not start with - or be . / ..)")
     return name
 
 
@@ -139,7 +139,7 @@ def reg_entries() -> dict[str, Path]:
     if not home.is_dir():
         return out
     for p in sorted(home.iterdir()):
-        if p.name.startswith(".") or not p.is_symlink():
+        if not p.is_symlink():
             continue
         out[p.name] = Path(os.readlink(p))
     return out
@@ -348,15 +348,14 @@ def new_target(a: argparse.Namespace) -> tuple[str, Path]:
     """Project name and absolute directory from the positionals of `wk init [NAME] [DIR]`."""
     cwd = Path.cwd()
     if a.name and a.dir is None and (os.sep in a.name or a.name[0] in ".~"):
-        # `wk init ~/.emacs.d` / `wk init .emacs.d`: a lone existing dir is the DIR; name = its basename sans leading . / -
+        # `wk init ~/.emacs.d` / `wk init .emacs.d`: a lone existing dir is the DIR; name = its basename
         as_dir = Path(os.path.abspath(cwd / Path(a.name).expanduser()))
         if as_dir.is_dir():
-            return as_dir.name.lstrip(".-") or as_dir.name, as_dir
+            return as_dir.name, as_dir
     if a.name is None:
         if a.dir:
             raise WkError("DIR needs a NAME")
-        # dir names like .emacs.d aren't valid project names; derive one without the leading . / -
-        return cwd.name.lstrip(".-") or cwd.name, cwd
+        return cwd.name, cwd
     project = Path(a.dir).expanduser() if a.dir else cwd / a.name
     return a.name, Path(os.path.abspath(cwd / project))
 
@@ -708,7 +707,7 @@ wk() {
 ZSH_COMPLETION = r"""
 _wk_names() {
     local -a names
-    names=("$_wk_home"/*(N@:t))
+    names=("$_wk_home"/*(DN@:t))
     compadd -a names
 }
 _workon() { _wk_names }
@@ -732,7 +731,7 @@ fi
 BASH_COMPLETION = r"""
 _wk_names() {
     local f
-    for f in "$_wk_home"/*; do
+    for f in "$_wk_home"/* "$_wk_home"/.[!.]*; do
         [ -L "$f" ] && printf '%s\n' "${f##*/}"
     done
 }

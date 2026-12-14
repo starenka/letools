@@ -116,7 +116,7 @@ def test_force_repoints(env, tmp_path):
     assert env.registry() == {"foo": str(other)}
 
 
-@pytest.mark.parametrize("bad", [".hidden", "a/b", "a b", ""])
+@pytest.mark.parametrize("bad", ["a/b", "a b", ""])
 def test_invalid_names(env, bad, capsys):
     assert env.run("init", bad, "--bare") == 1
     assert "invalid project name" in capsys.readouterr().err
@@ -287,16 +287,16 @@ def test_old_init_zsh_is_not_a_project(env, shell, capsys):
     assert env.registry() == {} and not (env.projects / shell).exists()
 
 
-def test_name_derived_from_dotdir_strips_leading_dot(env, tmp_path, monkeypatch):
+def test_name_derived_from_dotdir_keeps_leading_dot(env, tmp_path, monkeypatch):
     d = tmp_path / ".emacs.d"
     d.mkdir()
     monkeypatch.chdir(d)
     assert env.run("init", "--bare") == 0
-    assert env.registry() == {"emacs.d": str(d)}
+    assert env.registry() == {".emacs.d": str(d)}
 
 
 def test_lone_path_is_a_dir(env, tmp_path):
     d = tmp_path / ".emacs.d"
     d.mkdir()
     assert env.run("init", str(d), "--bare") == 0
-    assert env.registry() == {"emacs.d": str(d)}
+    assert env.registry() == {".emacs.d": str(d)}

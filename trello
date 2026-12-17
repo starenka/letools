@@ -3,16 +3,20 @@
 # requires-python = ">=3.14"
 # dependencies = ["httpx>=0.27"]
 # ///
-"""Fetch a Trello card (description, checklists, attachments, comments) as Markdown or JSON.
+"""Fetch Trello cards as Markdown or JSON; create cards and comments.
 
 Usage:
     trello card https://trello.com/c/AbCdEfGh/12-some-title
     trello card AbCdEfGh --json      # structured JSON for tools
     trello download AbCdEfGh [-o DIR]  # save uploaded attachments, print their paths
+    trello lists BOARD               # open lists of a board (URL/short link/id) with their ids
+    trello post LIST_ID "Title" [-d DESC | -d -]   # create a card, print its URL
+    trello comment CARD "text" | trello comment CARD -   # add a comment (- reads stdin)
 
 Auth: TRELLO_KEY / TRELLO_TOKEN env vars win; otherwise they're read from
 trello.toml next to this script (copy trello.toml.example, chmod 600). Get a
-key + token at https://trello.com/power-ups/admin (token: read-only scope is enough).
+key + token at https://trello.com/power-ups/admin (token: read-only scope is enough for
+card/download/lists; post and comment need a token with read,write scope).
 """
 import argparse
 import json
@@ -49,6 +53,24 @@ def card_id(ref: str) -> str:
 
 def auth_headers(key: str, token: str) -> dict:
     return {"Authorization": f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"'}
+
+
+def request(method: str, path: str, key: str, token: str, **params) -> dict | list:
+    """One authenticated API call; exits with a readable message on HTTP errors."""
+    with httpx.Client(base_url=API, headers=auth_headers(key, token), timeout=30) as c:
+        # Bodies for writes: long texts would overflow URL length limits as query params.
+        r = c.request(method, path, **({"params": params} if method == "GET" else {"data": params}))
+    if r.status_code >= 400:
+        hint = ""
+        if r.status_code == 401 and method != "GET":
+            hint = "\n(write calls need a token generated with scope=read,write)"
+        sys.exit(f"Trello API error {r.status_code} on {method} {path}: {r.text[:200]}{hint}")
+    return r.json()
+
+
+def read_text(value: str) -> str:
+    """'-' means read stdin."""
+    return sys.stdin.read().rstrip("\n") if value == "-" else value
 
 
 def fetch(ref: str, key: str, token: str) -> dict:
@@ -192,18 +214,58 @@ def download(card: dict, dest: Path, key: str, token: str) -> list[Path]:
     return saved
 
 
+def board_ref(ref: str) -> str:
+    m = re.search(r"/b/([A-Za-z0-9]+)", ref)
+    return m.group(1) if m else ref.strip()
+
+
+def list_ref(ref: str) -> str:
+    """Accept a bare list id (24 hex chars)."""
+    ref = ref.strip()
+    if not re.fullmatch(r"[0-9a-f]{24}", ref):
+        sys.exit("LIST must be a list id (find it with: trello lists BOARD)")
+    return ref
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="trello", description="Minimal Trello CLI")
     sub = p.add_subparsers(dest="command", required=True)
-    cp = sub.add_parser("card", help=__doc__.splitlines()[0])
+    cp = sub.add_parser("card", help="Fetch a card (description, checklists, attachments, comments)")
     cp.add_argument("url", help="Card URL, short link or id")
     cp.add_argument("--json", action="store_true", help="Structured JSON for tools (default: Markdown text)")
     dp = sub.add_parser("download", help="Download a card's uploaded attachments")
     dp.add_argument("url", help="Card URL, short link or id")
     dp.add_argument("-o", "--output", type=Path, help="Target directory (default: ./trello-<shortlink>)")
+    lp = sub.add_parser("lists", help="Show a board's open lists and their ids")
+    lp.add_argument("board", help="Board URL, short link or id")
+    pp = sub.add_parser("post", help="Create a card in a list; prints its URL")
+    pp.add_argument("list", help="List id (see `trello lists`)")
+    pp.add_argument("name", help="Card title ('-' reads stdin)")
+    pp.add_argument("-d", "--desc", default="", help="Card description ('-' reads stdin)")
+    mp = sub.add_parser("comment", help="Add a comment to a card")
+    mp.add_argument("url", help="Card URL, short link or id")
+    mp.add_argument("text", help="Comment text, Markdown ('-' reads stdin)")
     args = p.parse_args()
 
     creds = credentials()
+    if args.command == "lists":
+        for lst in request("GET", f"/boards/{board_ref(args.board)}/lists", *creds, filter="open", fields="name"):
+            print(f"{lst['id']}\t{lst['name']}")
+        return
+    if args.command == "post":
+        name = read_text(args.name).strip()
+        if not name:
+            sys.exit("empty card title")
+        card = request("POST", "/cards", *creds, idList=list_ref(args.list), name=name, desc=read_text(args.desc))
+        print(card["url"])
+        return
+    if args.command == "comment":
+        text = read_text(args.text).strip()
+        if not text:
+            sys.exit("empty comment")
+        act = request("POST", f"/cards/{card_id(args.url)}/actions/comments", *creds, text=text)
+        print(f"commented on {card_id(args.url)} ({act['date']})")
+        return
     card = normalize(fetch(args.url, *creds))
     if args.command == "download":
         for path in download(card, args.output or Path(f"trello-{card['short_link']}"), *creds):

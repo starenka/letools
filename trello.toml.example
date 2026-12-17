@@ -2,6 +2,6 @@
 # TRELLO_KEY / TRELLO_TOKEN env vars override these if set.
 #
 # key:   https://trello.com/power-ups/admin -> your Power-Up -> API key
-# token: on that same page, "generate a Token" (authorize with read scope)
+# token: on that same page, "generate a Token" (scope read; read,write if you use `trello post`/`comment`)
 key = ""
 token = ""

@@ -264,7 +264,14 @@ A `uv`-run script (see the shebang) — `httpx` is declared inline.
 trello card https://trello.com/c/AbCdEfGh/12-title   # Markdown to stdout
 trello card AbCdEfGh --json                      # short link/id, structured JSON for tools
 trello download AbCdEfGh -o /tmp/card-files      # save uploaded attachments, print paths
+trello lists https://trello.com/b/XyZ/board      # open lists + ids (tab-separated)
+trello post LIST_ID "Title" -d "Description"     # create a card, prints its URL
+trello comment AbCdEfGh "Looks good"             # add a comment; "-" reads text from stdin
 ```
+
+`post` and `comment` write to Trello: the token needs `read,write` scope
+(read-only is enough for the other commands). `post` takes a list id (get it
+from `lists`); `-d -` / `comment CARD -` read the body from stdin.
 
 `download` saves only uploaded files (not link attachments) into `-o DIR`
 (default `./trello-<shortlink>`), never overwrites existing files, and prints one
@@ -273,4 +280,4 @@ saved path per line so an agent can open them.
 Credentials come from `TRELLO_KEY` / `TRELLO_TOKEN` env vars if set, otherwise
 from `trello.toml` next to the script (copy `trello.toml.example`, `chmod 600`;
 it warns if the file is group/world-readable). `trello.toml` is gitignored.
-Get a key and read-only token at <https://trello.com/power-ups/admin>.
+Get a key and token (read-only, or read,write for `post`/`comment`) at <https://trello.com/power-ups/admin>.

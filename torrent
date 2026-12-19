@@ -8,7 +8,10 @@
 Usage:
     torrent add TARGET...     # TARGET: magnet, http(s) URL or .torrent path
     torrent fetch URL [-o DIR]  # only download the .torrent behind URL (default: cwd), print its path
-    torrent list | ls | l     # torrents with progress (default command)
+    torrent list | ls | l [-n]  # torrents with progress (default command). On a terminal it then
+                              # prompts: "3 5,7" removes torrents, "d 3 5" also wipes their data
+                              # (asks to confirm); Enter quits. -n / piped output: just print.
+    torrent rm [-d] ID...     # non-interactive removal (-d: also delete data); no ID = list view
 
 http(s) URLs are downloaded here first (browser-like headers, redirects followed, Referer =
 the URL's origin; an HTML answer is searched for a .torrent/magnet link, followed once) and the
@@ -177,6 +180,44 @@ def cmd_fetch(cfg: dict, url: str, outdir: Path) -> int:
     return 0
 
 
+def remove(cfg: dict, ids: list[str], wipe: bool) -> int:
+    sel = ",".join(i for chunk in ids for i in chunk.split(",") if i)
+    if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*|[0-9a-f]{40}", sel):
+        print(f"torrent: bad IDs: {sel} (numbers, ranges like 3-5, or a hash)", file=sys.stderr)
+        return 2
+    return tr(cfg, "-t", sel, "--remove-and-delete" if wipe else "--remove")
+
+
+def cmd_rm(cfg: dict, ids: list[str], wipe: bool) -> int:
+    if not ids:
+        if not sys.stdin.isatty():
+            die("rm: give torrent IDs (see `torrent list`)", 2)
+        return cmd_list(cfg, interactive=True)
+    return remove(cfg, ids, wipe)
+
+
+def cmd_list(cfg: dict, interactive: bool) -> int:
+    """List torrents; on a terminal, loop on a prompt to remove some (optionally with their data)."""
+    while True:
+        rc = tr(cfg, "-l")
+        if not interactive or rc:
+            return rc
+        try:
+            line = input("remove: IDs (3 5,7 / 2-4), 'd IDs' also wipes data, Enter quits > ").split()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not line:
+            return 0
+        wipe = line[0].lower() in ("d", "-d")
+        ids = line[1:] if wipe else line
+        if not ids:
+            continue
+        if wipe and input(f"delete torrent(s) {' '.join(ids)} AND their data? [y/N] ").strip().lower() not in ("y", "yes"):
+            continue
+        remove(cfg, ids, wipe)
+
+
 def main() -> int:
     if not shutil.which("transmission-remote"):
         die("transmission-remote not found on PATH", 2)
@@ -187,14 +228,21 @@ def main() -> int:
     p = sub.add_parser("fetch")
     p.add_argument("url")
     p.add_argument("-o", "--outdir", type=Path, default=Path.cwd())
-    sub.add_parser("list", aliases=["ls", "l"])
+    p = sub.add_parser("list", aliases=["ls", "l"])
+    p.add_argument("-n", "--no-prompt", action="store_true", help="just print, no removal prompt")
+    p = sub.add_parser("rm", aliases=["remove"])
+    p.add_argument("-d", "--delete-data", action="store_true", help="also delete downloaded data")
+    p.add_argument("ids", nargs="*", metavar="ID")
     a = ap.parse_args()
     cfg = load_config()
     if a.cmd in ("add", "a"):
         return cmd_add(cfg, a.targets)
     if a.cmd == "fetch":
         return cmd_fetch(cfg, a.url, a.outdir)
-    return tr(cfg, "-l")
+    if a.cmd in ("rm", "remove"):
+        return cmd_rm(cfg, a.ids, a.delete_data)
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    return cmd_list(cfg, tty and not getattr(a, "no_prompt", False))
 
 
 if __name__ == "__main__":

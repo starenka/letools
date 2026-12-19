@@ -81,7 +81,9 @@ volume player-up | player-down
 ```
 torrent add URL|FILE...   # magnet, http(s) URL (.torrent fetched locally first), or a .torrent path
 torrent fetch URL [-o DIR] # only download the .torrent behind URL, print its path
-torrent list              # torrents with progress (default; aliases: ls, l)
+torrent list [-n]         # torrents with progress (default; aliases: ls, l); on a terminal it then prompts
+                          # to remove: `3 5,7` removes, `d 3 5` also wipes data (confirms); Enter quits; -n = no prompt
+torrent rm [-d] ID...     # non-interactive removal, -d also deletes the data
 ```
 
 http(s) URLs are downloaded by the tool itself (browser-like headers, redirects followed, an HTML answer is

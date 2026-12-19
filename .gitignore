@@ -10,3 +10,4 @@ __pycache__/
 
 # torrent: holds daemon credentials
 /torrent.env
+/torrent.toml

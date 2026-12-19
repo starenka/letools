@@ -1,55 +1,201 @@
-#!/bin/bash
-#
-# Thin wrapper around transmission-remote for a Transmission daemon running
-# on another machine.
-#
-#   torrent add TARGET...    TARGET is a magnet/http(s) URL or a path to a
-#                            .torrent file (uploaded to the daemon)
-#   torrent list | ls | l    list torrents with progress (default command)
-#
-# Connection settings come from the environment, or else from `torrent.env`
-# next to this script (symlinks resolved; see torrent.env.example), so it works
-# from any directory without direnv:
-#   TRANSMISSION_HOST   daemon URL or host:port, e.g. https://example.org:9999
-#             ("/transmission/" is appended to a bare URL)
-#   TRANSMISSION_AUTH   user:password  (handed to transmission-remote via the
-#             TR_AUTH env var + -ne, so the password never shows up in `ps`)
-#
-# "Timeout was reached" on a LAN-only HTTPS name: the name resolves to the public address instead of
-# the server's LAN one (no hairpin NAT on the router). Check `getent hosts <name>`; fix with split DNS
-# on the router and a routing domain for the name on this machine's link (see README.md, torrent).
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["httpx>=0.27"]
+# ///
+"""Thin wrapper around transmission-remote for a Transmission daemon on another machine.
 
-set -euo pipefail
+Usage:
+    torrent add TARGET...     # TARGET: magnet, http(s) URL or .torrent path
+    torrent fetch URL [-o DIR]  # only download the .torrent behind URL (default: cwd), print its path
+    torrent list | ls | l     # torrents with progress (default command)
 
-conf=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/torrent.env
-# shellcheck disable=SC1090
-[ -r "$conf" ] && . "$conf"
+http(s) URLs are downloaded here first (browser-like headers, redirects followed, Referer =
+the URL's origin; an HTML answer is searched for a .torrent/magnet link, followed once) and the
+resulting file is uploaded to the daemon, so trackers that block the daemon's own fetch work.
 
-: "${TRANSMISSION_HOST:?TRANSMISSION_HOST is not set (e.g. https://host:9999)}"
-host=$TRANSMISSION_HOST
-# bare http(s)://host:port -> add the RPC base path
-if [[ $host =~ ^https?://[^/]+/?$ ]]; then host=${host%/}/transmission; fi
+Config: TRANSMISSION_HOST / TRANSMISSION_AUTH env vars win; otherwise torrent.toml next to
+this script (symlinks resolved; copy torrent.toml.example, chmod 600):
 
-tr () {
-    local auth=()
-    [ -n "${TRANSMISSION_AUTH:-}" ] && auth=(-ne)
-    TR_AUTH=${TRANSMISSION_AUTH:-} transmission-remote "$host" "${auth[@]}" "$@"
+    host = "https://example.org:9999"      # "/transmission" appended to a bare URL
+    auth = "user:password"                 # via TR_AUTH + -ne, never visible in `ps`
+    [logins]
+    "sktorrent.eu" = "user:password"       # per-site login, see SITES below
+
+On a non-torrent answer from a host with a login, the tool logs in (form POST), keeps the
+session cookies in ~/.cache/torrent/cookies.txt and retries once.
+
+"Timeout was reached" on a LAN-only HTTPS name: the name resolves to the public address instead of
+the server's LAN one (no hairpin NAT on the router). Check `getent hosts <name>`; fix with split DNS
+on the router and a routing domain for the name on this machine's link (see README.md, torrent).
+"""
+
+import argparse
+import http.cookiejar
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
+
+import httpx
+
+UA = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+HEADERS = {
+    "User-Agent": UA,
+    "Accept": "text/html,application/x-bittorrent,application/xhtml+xml,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.7,cs;q=0.5,sk;q=0.3",
 }
-
-cmd_add () {
-    [ $# -gt 0 ] || { echo "usage: torrent add URL|FILE..." >&2; exit 2; }
-    local t rc=0
-    for t in "$@"; do
-        if [[ $t =~ ^(magnet:|https?://) ]]; then :
-        elif [ -f "$t" ]; then :
-        else echo "torrent: not a URL or existing file: $t" >&2; rc=1; continue; fi
-        tr -a "$t" || rc=1
-    done
-    return $rc
+JAR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "torrent" / "cookies.txt"
+# host -> (login URL, user field, password field)
+SITES = {
+    "sktorrent.eu": ("https://sktorrent.eu/torrent/login.php", "uid", "pwd"),
 }
+LINK = re.compile(r"""(?:href|src)=["']?(magnet:[^"' >]+|[^"' >]+\.torrent[^"' >]*)""", re.I)
 
-case "${1:-list}" in
-    add|a)          shift; cmd_add "$@" ;;
-    list|ls|l)      tr -l ;;
-    *)              echo "usage: torrent add URL|FILE... | torrent list" >&2; exit 2 ;;
-esac
+
+def die(msg: str, code: int = 1):
+    print(f"torrent: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load_config() -> dict:
+    conf = Path(__file__).resolve().parent / "torrent.toml"
+    cfg = tomllib.loads(conf.read_text()) if conf.is_file() else {}
+    cfg["host"] = os.environ.get("TRANSMISSION_HOST") or cfg.get("host")
+    cfg["auth"] = os.environ.get("TRANSMISSION_AUTH") or cfg.get("auth", "")
+    cfg.setdefault("logins", {})
+    return cfg
+
+
+def tr(cfg: dict, *args: str) -> int:
+    host = cfg["host"]
+    if not host:
+        die("no daemon: set TRANSMISSION_HOST or host in torrent.toml (see torrent.toml.example)", 2)
+    if re.fullmatch(r"https?://[^/]+/?", host):  # bare URL -> add the RPC base path
+        host = host.rstrip("/") + "/transmission"
+    cmd = ["transmission-remote", host] + (["-ne"] if cfg["auth"] else []) + list(args)
+    return subprocess.run(cmd, env={**os.environ, "TR_AUTH": cfg["auth"]}).returncode
+
+
+def is_torrent(data: bytes) -> bool:
+    return re.match(rb"d\d+:", data) is not None  # bencoded dict, e.g. "d8:announce"
+
+
+def site_login(client: httpx.Client, cfg: dict, url: str) -> bool:
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    cred, site = cfg["logins"].get(host), SITES.get(host)
+    if not cred or not site:
+        return False
+    login_url, uf, pf = site
+    user, _, pw = cred.partition(":")
+    client.post(login_url, data={uf: user, pf: pw}, headers={"Referer": login_url})
+    return True
+
+
+def download(client: httpx.Client, cfg: dict, url: str) -> bytes | str | None:
+    """Return .torrent bytes, a magnet link, or None."""
+    logged = False
+    for _ in range(2):
+        origin = "{0.scheme}://{0.netloc}/".format(urlsplit(url))
+        hdr = {"Referer": origin}
+        r = client.get(url, headers=hdr)
+        if not is_torrent(r.content) and not logged and site_login(client, cfg, url):
+            logged = True
+            r = client.get(url, headers=hdr)
+        if is_torrent(r.content):
+            return r.content
+        m = LINK.search(r.text)  # HTML: follow a magnet / .torrent link once
+        if not m:
+            return None
+        link = m.group(1).replace("&amp;", "&")
+        if link.startswith("magnet:"):
+            return link
+        url = urljoin(str(r.url), link)
+    return None
+
+
+def fetch(cfg: dict, url: str) -> bytes | str | None:
+    JAR.parent.mkdir(parents=True, exist_ok=True)
+    jar = http.cookiejar.MozillaCookieJar(str(JAR))
+    if JAR.exists():
+        jar.load(ignore_discard=True, ignore_expires=True)
+    with httpx.Client(headers=HEADERS, cookies=jar, follow_redirects=True, timeout=60) as client:
+        try:
+            return download(client, cfg, url)
+        except httpx.HTTPError as e:
+            print(f"torrent: {url}: {e}", file=sys.stderr)
+            return None
+        finally:
+            jar.save(ignore_discard=True, ignore_expires=True)
+
+
+def no_torrent(url: str):
+    print(f"torrent: no .torrent behind {url} (login required? see [logins] in torrent.toml)", file=sys.stderr)
+
+
+def cmd_add(cfg: dict, targets: list[str]) -> int:
+    rc = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for t in targets:
+            if re.match(r"https?://", t):
+                got = fetch(cfg, t)
+                if got is None:
+                    no_torrent(t)
+                    rc = 1
+                    continue
+                if isinstance(got, bytes):
+                    path = Path(tmp) / "dl.torrent"
+                    path.write_bytes(got)
+                    got = str(path)
+                t = got
+            elif not t.startswith("magnet:") and not Path(t).is_file():
+                print(f"torrent: not a URL or existing file: {t}", file=sys.stderr)
+                rc = 1
+                continue
+            rc |= tr(cfg, "-a", t) != 0
+    return rc
+
+
+def cmd_fetch(cfg: dict, url: str, outdir: Path) -> int:
+    got = fetch(cfg, url)
+    if got is None:
+        no_torrent(url)
+        return 1
+    if isinstance(got, str):
+        print(got)
+        return 0
+    name = unquote(re.sub(r".*[?&]f=([^&]+).*", r"\1", url)) if "f=" in url else "download"
+    name = re.sub(r"[^\w.()=%+ -]", "_", name) or "download"
+    out = outdir / (name if name.endswith(".torrent") else name + ".torrent")
+    out.write_bytes(got)
+    print(out)
+    return 0
+
+
+def main() -> int:
+    if not shutil.which("transmission-remote"):
+        die("transmission-remote not found on PATH", 2)
+    ap = argparse.ArgumentParser(prog="torrent", description="transmission-remote wrapper")
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("add", aliases=["a"])
+    p.add_argument("targets", nargs="+", metavar="URL|FILE")
+    p = sub.add_parser("fetch")
+    p.add_argument("url")
+    p.add_argument("-o", "--outdir", type=Path, default=Path.cwd())
+    sub.add_parser("list", aliases=["ls", "l"])
+    a = ap.parse_args()
+    cfg = load_config()
+    if a.cmd in ("add", "a"):
+        return cmd_add(cfg, a.targets)
+    if a.cmd == "fetch":
+        return cmd_fetch(cfg, a.url, a.outdir)
+    return tr(cfg, "-l")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,5 @@
+host = "https://host:9999"    # "/transmission" appended if missing
+auth = "user:password"        # passed via TR_AUTH + -ne, never on the command line
+
+[logins]                      # per-site login for http(s) URLs (sites known to the script)
+"sktorrent.eu" = "user:password"

@@ -75,18 +75,28 @@ volume player-up | player-down
 
 ### torrent
 
-`transmission-remote` wrapper for a Transmission daemon on another machine.
+`transmission-remote` wrapper for a Transmission daemon on another machine. A `uv run --script` file
+(`httpx` declared inline).
 
 ```
-torrent add URL|FILE...   # magnet/http(s) URL, or a .torrent path (uploaded)
+torrent add URL|FILE...   # magnet, http(s) URL (.torrent fetched locally first), or a .torrent path
+torrent fetch URL [-o DIR] # only download the .torrent behind URL, print its path
 torrent list              # torrents with progress (default; aliases: ls, l)
 ```
 
-Configure via environment, or copy `torrent.env.example` to `torrent.env` (next to the script, git-ignored) so it works from any directory:
+http(s) URLs are downloaded by the tool itself (browser-like headers, redirects followed, an HTML answer is
+searched for a `.torrent`/magnet link) and the file is uploaded to the daemon. Trackers that need a login get
+a per-site login (form POST; fields per host in the `SITES` table in the script, currently `sktorrent.eu`);
+the session cookies are kept in `~/.cache/torrent/cookies.txt` and the request is retried once.
 
-```
-export TRANSMISSION_HOST='https://host:9999'   # "/transmission" appended if missing
-export TRANSMISSION_AUTH='user:password'       # passed via TR_AUTH + -ne, never on the command line
+Configure via `TRANSMISSION_HOST` / `TRANSMISSION_AUTH` env vars, or copy `torrent.toml.example` to
+`torrent.toml` (next to the script, git-ignored, chmod 600) so it works from any directory:
+
+```toml
+host = "https://host:9999"    # "/transmission" appended if missing
+auth = "user:password"        # passed via TR_AUTH + -ne, never on the command line
+[logins]
+"sktorrent.eu" = "user:password"
 ```
 
 If the daemon is served on a LAN-only HTTPS name and `torrent` times out, the name is resolving to the

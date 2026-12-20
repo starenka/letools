@@ -8,9 +8,10 @@
 Usage:
     torrent add TARGET...     # TARGET: magnet, http(s) URL or .torrent path
     torrent fetch URL [-o DIR]  # only download the .torrent behind URL (default: cwd), print its path
-    torrent list | ls | l [-n]  # torrents with progress (default command). On a terminal it then
-                              # prompts: "3 5,7" removes torrents, "d 3 5" also wipes their data
-                              # (asks to confirm); Enter quits. -n / piped output: just print.
+    torrent list | ls | l [-n] [-i SECS]  # torrents with progress (default command). On a terminal
+                              # it is live (redrawn every SECS, default 2, paused while you type) with
+                              # a prompt: "3 5,7" removes torrents, "d 3 5" also wipes their data
+                              # (asks to confirm); Enter/q quits. -n / piped output: just print.
     torrent rm [-d] ID...     # non-interactive removal (-d: also delete data); no ID = list view
 
 http(s) URLs are downloaded here first (browser-like headers, redirects followed, Referer =
@@ -37,11 +38,14 @@ import argparse
 import http.cookiejar
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import termios
 import tomllib
+import tty
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -75,14 +79,14 @@ def load_config() -> dict:
     return cfg
 
 
-def tr(cfg: dict, *args: str) -> int:
+def tr(cfg: dict, *args: str, capture: bool = False) -> subprocess.CompletedProcess:
     host = cfg["host"]
     if not host:
         die("no daemon: set TRANSMISSION_HOST or host in torrent.toml (see torrent.toml.example)", 2)
     if re.fullmatch(r"https?://[^/]+/?", host):  # bare URL -> add the RPC base path
         host = host.rstrip("/") + "/transmission"
     cmd = ["transmission-remote", host] + (["-ne"] if cfg["auth"] else []) + list(args)
-    return subprocess.run(cmd, env={**os.environ, "TR_AUTH": cfg["auth"]}).returncode
+    return subprocess.run(cmd, check=False, env={**os.environ, "TR_AUTH": cfg["auth"]}, capture_output=capture, text=capture)
 
 
 def is_torrent(data: bytes) -> bool:
@@ -160,7 +164,7 @@ def cmd_add(cfg: dict, targets: list[str]) -> int:
                 print(f"torrent: not a URL or existing file: {t}", file=sys.stderr)
                 rc = 1
                 continue
-            rc |= tr(cfg, "-a", t) != 0
+            rc |= tr(cfg, "-a", t).returncode != 0
     return rc
 
 
@@ -180,12 +184,12 @@ def cmd_fetch(cfg: dict, url: str, outdir: Path) -> int:
     return 0
 
 
-def remove(cfg: dict, ids: list[str], wipe: bool) -> int:
+def remove(cfg: dict, ids: list[str], wipe: bool, capture: bool = False) -> subprocess.CompletedProcess | int:
     sel = ",".join(i for chunk in ids for i in chunk.split(",") if i)
     if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*|[0-9a-f]{40}", sel):
         print(f"torrent: bad IDs: {sel} (numbers, ranges like 3-5, or a hash)", file=sys.stderr)
         return 2
-    return tr(cfg, "-t", sel, "--remove-and-delete" if wipe else "--remove")
+    return tr(cfg, "-t", sel, "--remove-and-delete" if wipe else "--remove", capture=capture)
 
 
 def cmd_rm(cfg: dict, ids: list[str], wipe: bool) -> int:
@@ -193,20 +197,71 @@ def cmd_rm(cfg: dict, ids: list[str], wipe: bool) -> int:
         if not sys.stdin.isatty():
             die("rm: give torrent IDs (see `torrent list`)", 2)
         return cmd_list(cfg, interactive=True)
-    return remove(cfg, ids, wipe)
+    rc = remove(cfg, ids, wipe)
+    return rc if isinstance(rc, int) else rc.returncode
 
 
-def cmd_list(cfg: dict, interactive: bool) -> int:
-    """List torrents; on a terminal, loop on a prompt to remove some (optionally with their data)."""
+def read_line(cfg: dict, status: str, refresh: float) -> str | None:
+    """Show the torrent list, redrawn every `refresh` s while nothing is typed; return the entered
+    line (None = quit). Own line editing in cbreak mode, since a cooked-mode input() can't be
+    interrupted by a redraw. Refreshing pauses once you type, so IDs don't shift under you."""
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    buf = ""
+    prompt = "remove: IDs (3 5,7 / 2-4), 'd IDs' also wipes data, Enter/q quits > "
+    try:
+        tty.setcbreak(fd)
+        while True:
+            if not buf:
+                r = tr(cfg, "-l", capture=True)
+                out = (r.stdout or "") + (r.stderr or "")
+                sys.stdout.write("\033[H\033[J" + out + (status + "\n" if status else ""))
+                if r.returncode:
+                    return None
+            sys.stdout.write("\r\033[K" + prompt + buf)
+            sys.stdout.flush()
+            while True:  # wait for keys; an idle timeout redraws only when nothing is typed
+                if not select.select([fd], [], [], refresh)[0]:
+                    if not buf:
+                        break
+                    continue
+                data = os.read(fd, 1024).decode(errors="ignore")
+                if not data:
+                    return None
+                for ch in data:
+                    if ch in "\r\n":
+                        sys.stdout.write("\n")
+                        return buf
+                    if ch in "\x03\x04" or (ch == "q" and not buf):
+                        sys.stdout.write("\n")
+                        return None
+                    if ch in "\x7f\x08":
+                        buf = buf[:-1]
+                    elif ch == "\x15":  # Ctrl-U
+                        buf = ""
+                    elif ch.isprintable():
+                        buf += ch
+                    elif ch == "\x1b":  # arrow keys etc.: drop the rest of the sequence
+                        break
+                if not buf:
+                    break  # emptied the line -> redraw now
+                sys.stdout.write("\r\033[K" + prompt + buf)
+                sys.stdout.flush()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def cmd_list(cfg: dict, interactive: bool, refresh: float = 2.0) -> int:
+    """List torrents; on a terminal, a live view with a prompt to remove some (optionally with data)."""
+    if not interactive:
+        return tr(cfg, "-l").returncode
+    status = ""
     while True:
-        rc = tr(cfg, "-l")
-        if not interactive or rc:
-            return rc
-        try:
-            line = input("remove: IDs (3 5,7 / 2-4), 'd IDs' also wipes data, Enter quits > ").split()
-        except (EOFError, KeyboardInterrupt):
-            print()
+        line = read_line(cfg, status, refresh)
+        status = ""
+        if line is None:
             return 0
+        line = line.split()
         if not line:
             return 0
         wipe = line[0].lower() in ("d", "-d")
@@ -215,7 +270,12 @@ def cmd_list(cfg: dict, interactive: bool) -> int:
             continue
         if wipe and input(f"delete torrent(s) {' '.join(ids)} AND their data? [y/N] ").strip().lower() not in ("y", "yes"):
             continue
-        remove(cfg, ids, wipe)
+        r = remove(cfg, ids, wipe, capture=True)
+        if isinstance(r, int):
+            status = "bad IDs (numbers, ranges like 3-5)"
+        else:
+            lines = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
+            status = lines[-1] if lines else ""
 
 
 def main() -> int:
@@ -229,7 +289,8 @@ def main() -> int:
     p.add_argument("url")
     p.add_argument("-o", "--outdir", type=Path, default=Path.cwd())
     p = sub.add_parser("list", aliases=["ls", "l"])
-    p.add_argument("-n", "--no-prompt", action="store_true", help="just print, no removal prompt")
+    p.add_argument("-n", "--no-prompt", action="store_true", help="just print, no live view / removal prompt")
+    p.add_argument("-i", "--interval", type=float, default=2.0, metavar="SECS", help="live refresh period (default 2)")
     p = sub.add_parser("rm", aliases=["remove"])
     p.add_argument("-d", "--delete-data", action="store_true", help="also delete downloaded data")
     p.add_argument("ids", nargs="*", metavar="ID")
@@ -242,7 +303,7 @@ def main() -> int:
     if a.cmd in ("rm", "remove"):
         return cmd_rm(cfg, a.ids, a.delete_data)
     tty = sys.stdin.isatty() and sys.stdout.isatty()
-    return cmd_list(cfg, tty and not getattr(a, "no_prompt", False))
+    return cmd_list(cfg, tty and not getattr(a, "no_prompt", False), getattr(a, "interval", 2.0))
 
 
 if __name__ == "__main__":

@@ -31,3 +31,40 @@ def test_repeated_full_page_aborts(trello):
     client.get.side_effect = [response({}), page, page]
     with pytest.raises(SystemExit, match="repeated page"):
         tool.fetch("card", "key", "token")
+
+
+def test_interrupted_download_leaves_no_partial_file_on_retry(trello, tmp_path):
+    tool, client = trello
+    card = {"id": "card", "attachments": [{"id": "a", "file_name": "notes.txt", "is_upload": True}]}
+    stream = client.stream.return_value.__enter__.return_value
+    stream.status_code = 200
+
+    def interrupted():
+        yield b"partial"
+        raise OSError("disconnected")
+
+    stream.iter_bytes.return_value = interrupted()
+    with pytest.raises(OSError, match="disconnected"):
+        tool.download(card, tmp_path, "key", "token")
+    assert not list(tmp_path.iterdir())
+    stream.iter_bytes.return_value = [b"complete"]
+    assert tool.download(card, tmp_path, "key", "token") == [tmp_path / "notes.txt"]
+    assert (tmp_path / "notes.txt").read_bytes() == b"complete"
+
+
+def test_download_preserves_file_created_during_transfer(trello, tmp_path):
+    tool, client = trello
+    card = {"id": "card", "attachments": [{"id": "a", "file_name": "notes.txt", "is_upload": True}]}
+    stream = client.stream.return_value.__enter__.return_value
+    stream.status_code = 200
+
+    def chunks():
+        yield b"first"
+        assert not (tmp_path / "notes.txt").exists()
+        (tmp_path / "notes.txt").write_bytes(b"other")
+        yield b"second"
+
+    stream.iter_bytes.return_value = chunks()
+    assert tool.download(card, tmp_path, "key", "token") == [tmp_path / "notes-1.txt"]
+    assert (tmp_path / "notes.txt").read_bytes() == b"other"
+    assert (tmp_path / "notes-1.txt").read_bytes() == b"firstsecond"

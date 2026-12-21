@@ -349,7 +349,8 @@ from `lists`); `-d -` / `comment CARD -` read the body from stdin.
 
 `download` saves only uploaded files (not link attachments) into `-o DIR`
 (default `./trello-<shortlink>`), never overwrites existing files, and prints one
-saved path per line so an agent can open them.
+saved path per line so an agent can open them. The final filename appears only after the transfer
+finishes; the destination filesystem must support hard links.
 
 Credentials come from `TRELLO_KEY` / `TRELLO_TOKEN` env vars if set, otherwise
 from `trello.toml` next to the script (copy `trello.toml.example`, `chmod 600`;

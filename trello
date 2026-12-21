@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from urllib.parse import quote
@@ -202,19 +203,25 @@ def download(card: dict, dest: Path, key: str, token: str) -> list[Path]:
         for a in uploads:
             # Never trust the remote name as a path; keep only its final component.
             name = Path(a["file_name"] or a["name"]).name or a["id"]
-            target = dest / name
-            n = 1
-            while target.exists():
-                target = dest / f"{Path(name).stem}-{n}{Path(name).suffix}"
-                n += 1
             url = f"{API}/cards/{card['id']}/attachments/{a['id']}/download/{quote(name)}"
-            with c.stream("GET", url) as r:
-                if r.status_code >= 400:
-                    r.read()
-                    sys.exit(f"Trello download error {r.status_code} for {name}: {r.text[:200]}")
-                with target.open("wb") as f:
+            with tempfile.NamedTemporaryFile(dir=dest, prefix=".trello-") as f:
+                with c.stream("GET", url) as r:
+                    if r.status_code >= 400:
+                        r.read()
+                        sys.exit(f"Trello download error {r.status_code} for {name}: {r.text[:200]}")
                     for chunk in r.iter_bytes():
                         f.write(chunk)
+                f.flush()
+                # Publish the completed file atomically without replacing a concurrent download.
+                target = dest / name
+                n = 0
+                while True:
+                    try:
+                        target.hardlink_to(f.name)
+                        break
+                    except FileExistsError:
+                        n += 1
+                        target = dest / f"{Path(name).stem}-{n}{Path(name).suffix}"
             saved.append(target)
     return saved
 

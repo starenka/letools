@@ -47,7 +47,7 @@ import termios
 import tomllib
 import tty
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -176,10 +176,22 @@ def cmd_fetch(cfg: dict, url: str, outdir: Path) -> int:
     if isinstance(got, str):
         print(got)
         return 0
-    name = unquote(re.sub(r".*[?&]f=([^&]+).*", r"\1", url)) if "f=" in url else "download"
-    name = re.sub(r"[^\w.()=%+ -]", "_", name) or "download"
-    out = outdir / (name if name.endswith(".torrent") else name + ".torrent")
-    out.write_bytes(got)
+    parts = urlsplit(url)
+    filename = unquote(parts.path.rsplit("/", 1)[-1])
+    fallback = filename if filename.lower().endswith(".torrent") else "download"
+    name = parse_qs(parts.query).get("f", [fallback])[0]
+    stem = re.sub(r"\.torrent$", "", name, flags=re.IGNORECASE)
+    stem = re.sub(r"[^\w.()=%+ -]", "_", stem) or "download"
+    out = outdir / f"{stem}.torrent"
+    n = 0
+    while True:
+        try:
+            with out.open("xb") as f:
+                f.write(got)
+            break
+        except FileExistsError:
+            n += 1
+            out = outdir / f"{stem}-{n}.torrent"
     print(out)
     return 0
 

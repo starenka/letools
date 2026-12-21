@@ -12,18 +12,18 @@ ROOT = Path(__file__).resolve().parent.parent
 WK_PATH = ROOT / "wk"
 
 
-def load_wk():
-    loader = SourceFileLoader("wk_under_test", str(WK_PATH))
-    spec = importlib.util.spec_from_loader("wk_under_test", loader)
+def load_tool(name):
+    loader = SourceFileLoader(f"{name}_under_test", str(ROOT / name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["wk_under_test"] = mod  # dataclasses need this
+    sys.modules[loader.name] = mod  # dataclasses need this
     loader.exec_module(mod)
     return mod
 
 
 @pytest.fixture(scope="session")
 def wkmod():
-    return load_wk()
+    return load_tool("wk")
 
 
 class Env:

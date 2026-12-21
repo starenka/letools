@@ -134,6 +134,9 @@ torrent list [-n] [-i SECS] # torrents with progress (default; aliases: ls, l); 
 torrent rm [-d] ID...     # non-interactive removal, -d also deletes the data
 ```
 
+`fetch` uses the `f=` query parameter, the URL's `.torrent` filename, or `download.torrent`, in that
+order. It adds `-1`, `-2`, etc. before the extension rather than overwriting a file, and prints the saved path.
+
 http(s) URLs are downloaded by the tool itself (browser-like headers, redirects followed, an HTML answer is
 searched for a `.torrent`/magnet link) and the file is uploaded to the daemon. Trackers that need a login get
 a per-site login (form POST; fields per host in the `SITES` table in the script, currently `sktorrent.eu`);

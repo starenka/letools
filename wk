@@ -561,6 +561,11 @@ def cmd_rm(a: argparse.Namespace) -> int:
             venv.unlink()
             info(f"removed link {venv}")
         elif venv.is_dir():
+            if not has_venv(t) or not (venv / "pyvenv.cfg").is_file():
+                raise WkError(
+                    f"refusing to delete {venv}: expected both pyvenv.cfg and bin/activate "
+                    "(drop --venv to unregister only)"
+                )
             shutil.rmtree(venv)
             info(f"removed {venv}")
     reg_remove(a.name)

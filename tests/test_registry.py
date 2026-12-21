@@ -1,6 +1,8 @@
 import os
 import shutil
 
+import pytest
+
 
 def mk(env, name, bare=True):
     env.run("init", name, "--bare" if bare else "--no-emacs")
@@ -124,6 +126,20 @@ def test_rm_venv_deletes_only_dot_venv(env):
     assert env.run("rm", "a", "--venv") == 0
     assert not (p / ".venv").exists()
     assert (p / "src.py").exists()
+
+
+@pytest.mark.parametrize("marker", [None, "pyvenv.cfg", "bin/activate"])
+def test_rm_venv_refuses_unrecognized_directory(env, capsys, marker):
+    p = mk(env, "a")
+    venv = p / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "notes").write_text("keep")
+    if marker:
+        (venv / marker).touch()
+    assert env.run("rm", "a", "--venv") == 1
+    assert "refusing to delete" in capsys.readouterr().err
+    assert (venv / "notes").read_text() == "keep"
+    assert env.registry() == {"a": str(p)}
 
 
 def test_rm_venv_symlink_only_unlinks(env, tmp_path):

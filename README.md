@@ -276,6 +276,10 @@ wk doctor
 `workon`/`wo` are shell functions (from `wk setup`) because only your shell can change its own cwd
 and environment; everything else is the plain `wk` program.
 
+`wk rm NAME` only unregisters the project. With `--venv`, it deletes a `.venv` directory only if it
+contains both `pyvenv.cfg` and `bin/activate`; otherwise it leaves the directory and registration intact.
+For a `.venv` symlink it removes only the link.
+
 Registry: `$WK_HOME` (default `~/.local/share/wk`), one symlink `NAME -> project dir`.
 `WK_PYTHON` sets the default interpreter. `wk init` also installs `dir-locals.template.el` and
 `envrc.template` as `.dir-locals.el` / `.envrc` (placeholders `{{name}}`, `{{dir}}`), only if the

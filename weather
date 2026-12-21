@@ -97,19 +97,19 @@ def fetch_open_meteo(lat: float, lon: float, tz: str, config: dict) -> dict:
     now = datetime.fromisoformat(cur["time"])
     now_hour = now.replace(minute=0, second=0, microsecond=0)
     start = next(
-        (i for i, t in enumerate(times) if datetime.fromisoformat(t) > now_hour), len(times)
+        (i for i, t in enumerate(times) if datetime.fromisoformat(t) >= now_hour), len(times)
     )
 
-    # snowfall is reported in cm; keep it in the same mm-ish scale as precip_mm for consistency.
+    # Temperature is instantaneous; precipitation at i+1 covers the hour starting at i.
     hourly = [
         {
-            "time": hourly_interval_label(datetime.fromisoformat(times[i])),
+            "time": datetime.fromisoformat(times[i]).strftime("%H"),
             "temp_c": hourly_raw["temperature_2m"][i],
-            "precip_prob_pct": hourly_raw["precipitation_probability"][i],
-            "precip_mm": hourly_raw["precipitation"][i],
-            "snow_mm": round(hourly_raw["snowfall"][i] * 10, 1),
+            "precip_prob_pct": hourly_raw["precipitation_probability"][i + 1],
+            "precip_mm": hourly_raw["precipitation"][i + 1],
+            "snow_mm": round(hourly_raw["snowfall"][i + 1] * 10, 1),
         }
-        for i in range(start, min(start + HOURS_AHEAD, len(times)))
+        for i in range(start, min(start + HOURS_AHEAD, len(times) - 1))
     ]
 
     return {

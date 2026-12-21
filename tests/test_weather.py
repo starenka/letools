@@ -83,3 +83,22 @@ def test_old_aladin_run_needs_complete_intervals_from_now(weather, monkeypatch, 
     assert result["current"]["temp_c"] == 40
     assert len(result["hourly"]) == hours
     assert result["hourly"][-1]["precip_mm"] == 1
+
+
+def test_open_meteo_pairs_start_temperature_with_end_precipitation(weather, monkeypatch):
+    data = {
+        "current": {"time": "2026-12-21T23:15", "temperature_2m": 3, "precipitation": 0},
+        "hourly": {
+            "time": ["2026-12-21T22:00", "2026-12-21T23:00", "2026-12-22T00:00"],
+            "temperature_2m": [5, 4, 1],
+            "precipitation_probability": [0, 10, 70],
+            "precipitation": [0, 0, 2],
+            "snowfall": [0, 0, 0.1],
+        },
+    }
+    monkeypatch.setattr(weather, "http_get_json", Mock(return_value=data))
+    result = weather.fetch_open_meteo(50, 14, "UTC", {})
+    assert result["hourly"] == [
+        {"time": "23", "temp_c": 4, "precip_prob_pct": 70, "precip_mm": 2, "snow_mm": 1}
+    ]
+    assert result["current"]["temp_c"] == 3

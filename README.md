@@ -317,6 +317,8 @@ free API keys for Mapy.com geocoding and Meteosource). `weather.toml` and
 `.weather-cache/` are gitignored since they hold live API keys and
 location/forecast state. Each provider caches its last successful forecast. Both fresh and offline
 results require matching coordinates and timezone; older cache files without location data need a live refresh.
+ALADIN returns up to 12 consecutive complete intervals starting with the current hour. If that hour
+is missing, the tool falls back to the last matching forecast rather than showing past hours as current.
 
 ### trello
 

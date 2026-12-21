@@ -277,8 +277,11 @@ def _de_accumulate(series: list[tuple[int, datetime, float]]) -> dict[int, float
     """ALADIN's cumulative-since-run-start fields (precip, snow) -> per-hour amounts."""
     result = {}
     prev = 0.0
+    prev_step = 0
     for step, _valid, total in series:
-        result[step] = max(0.0, total - prev)
+        if step == prev_step + 1:
+            result[step] = max(0.0, total - prev)
+        prev_step = step
         prev = total
     return result
 
@@ -298,9 +301,9 @@ def fetch_aladin(lat: float, lon: float, tz: str, config: dict) -> dict:
     else:
         raise OSError("no complete ALADIN run available (checked recent 00/06/12/18Z runs)")
 
-    # Generous buffer: "now" can already be several steps into the run by the
-    # time it's published.
-    steps_needed = HOURS_AHEAD + 24
+    # Include step zero and the accumulation at the end of the final interval.
+    age = (now_hour - run_dt) // timedelta(hours=1)
+    steps_needed = age + HOURS_AHEAD + 1
     precip_series = _aladin_series(precip_path, lat, lon, steps_needed)  # cumulative mm since run start
     temp_series = _aladin_series(temp_path, lat, lon, steps_needed)  # Kelvin, instantaneous
     snow_series = _aladin_series(snow_path, lat, lon, steps_needed)  # cumulative mm since run start; scraped only
@@ -310,42 +313,31 @@ def fetch_aladin(lat: float, lon: float, tz: str, config: dict) -> dict:
     # cumulative-since-run-start, so a de-accumulated value at step N covers
     # the hour ENDING at N's validity time, i.e. the hour STARTING at N-1 -
     # so a row labeled with temp step s needs precip/snow from step s+1.
-    temp_by_step = {step: value - 273.15 for step, _valid, value in temp_series}
-    temp_valid_by_step = {step: valid for step, valid, _value in temp_series}
     hourly_mm = _de_accumulate(precip_series)
     snow_mm_by_step = _de_accumulate(snow_series)
 
-    steps = sorted(temp_by_step)
-    # Round "now" down to the hour (like open-meteo's own current.time does)
-    # so the in-progress hour is still shown as the first row, not skipped.
-    start = next((s for s in steps if temp_valid_by_step[s] >= now_hour), steps[0] if steps else None)
-    if start is None:
-        raise OSError("ALADIN run had no usable forecast steps")
-
     hourly = []
-    for s in steps:
-        if s < start:
+    for s, valid, temp in sorted(temp_series):
+        if valid < now_hour:
             continue
-        if len(hourly) >= HOURS_AHEAD:
+        if len(hourly) >= HOURS_AHEAD or valid != now_hour + timedelta(hours=len(hourly)):
             break
-        local_valid = temp_valid_by_step[s].astimezone(ZoneInfo(tz))
+        if s + 1 not in hourly_mm or s + 1 not in snow_mm_by_step:
+            break
         hourly.append(
             {
-                "time": hourly_interval_label(local_valid + timedelta(hours=1)),
-                "temp_c": round(temp_by_step[s], 1),
+                "time": valid.astimezone(ZoneInfo(tz)).strftime("%H"),
+                "temp_c": round(temp - 273.15, 1),
                 "precip_prob_pct": None,
-                "precip_mm": round(hourly_mm.get(s + 1, 0.0), 2),
-                "snow_mm": round(snow_mm_by_step.get(s + 1, 0.0), 2),
+                "precip_mm": round(hourly_mm[s + 1], 2),
+                "snow_mm": round(snow_mm_by_step[s + 1], 2),
             }
         )
 
+    if not hourly:
+        raise OSError("ALADIN run has no complete forecast for the current hour")
     return {
-        "current": {
-            "temp_c": hourly[0]["temp_c"] if hourly else None,
-            "precip_mm": hourly[0]["precip_mm"] if hourly else None,
-            "precip_prob_pct": None,
-            "snow_mm": hourly[0]["snow_mm"] if hourly else 0.0,
-        },
+        "current": {k: v for k, v in hourly[0].items() if k != "time"},
         "hourly": hourly,
     }
 

@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -59,3 +60,26 @@ def test_incomplete_aladin_runs_fall_back_to_last_forecast(weather, monkeypatch,
     assert weather.main() == 0
     result = json.loads(capsys.readouterr().out)
     assert result["stale"] and result["current"]["temp_c"] == 8
+
+
+@pytest.mark.parametrize(("last_step", "hours"), [(72, 12), (42, 2), (40, 0)])
+def test_old_aladin_run_needs_complete_intervals_from_now(weather, monkeypatch, last_step, hours):
+    def runs(now):
+        yield now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=40)
+
+    def series(path, lat, lon, limit):
+        param, start = path
+        base = 273.15 if param == "CLSTEMPERATURE" else 0
+        return [(i, start + timedelta(hours=i), base + i) for i in range(min(limit, last_step + 1))]
+
+    monkeypatch.setattr(weather, "_aladin_run_candidates", runs)
+    monkeypatch.setattr(weather, "_aladin_ensure_cached", lambda param, start: (param, start))
+    monkeypatch.setattr(weather, "_aladin_series", series)
+    if not hours:
+        with pytest.raises(OSError, match="current hour"):
+            weather.fetch_aladin(50, 14, "UTC", {})
+        return
+    result = weather.fetch_aladin(50, 14, "UTC", {})
+    assert result["current"]["temp_c"] == 40
+    assert len(result["hourly"]) == hours
+    assert result["hourly"][-1]["precip_mm"] == 1

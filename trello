@@ -99,13 +99,18 @@ def fetch(ref: str, key: str, token: str) -> dict:
             list="true",
             stickers="false",
         )
-        comments = get(
-            f"/cards/{cid}/actions",
-            filter="commentCard",
-            limit=1000,
-            memberCreator_fields="fullName,username",
-        )
-    card["comments"] = sorted(comments, key=lambda a: a["date"])
+        params = {"filter": "commentCard", "limit": 1000, "memberCreator_fields": "fullName,username"}
+        comments = {}
+        while True:
+            page = get(f"/cards/{cid}/actions", **params)
+            previous_count = len(comments)
+            comments.update((action["id"], action) for action in page)
+            if len(page) < params["limit"]:
+                break
+            if len(comments) == previous_count:
+                sys.exit("Trello returned a repeated page of comments")
+            params["before"] = page[-1]["id"]
+    card["comments"] = sorted(comments.values(), key=lambda a: a["date"])
     return card
 
 

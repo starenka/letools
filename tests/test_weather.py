@@ -102,3 +102,11 @@ def test_open_meteo_pairs_start_temperature_with_end_precipitation(weather, monk
         {"time": "23", "temp_c": 4, "precip_prob_pct": 70, "precip_mm": 2, "snow_mm": 1}
     ]
     assert result["current"]["temp_c"] == 3
+
+
+def test_provider_added_at_root_when_config_starts_with_location(weather):
+    weather.CONFIG_PATH.write_text("# local settings\n[location]\nlat = 50\nlon = 14\n")
+    for provider in ("aladin", "open-meteo"):
+        assert weather.cmd_provider(provider, weather.load_config()) == 0
+        assert weather.load_config() == {"provider": provider, "location": {"lat": 50, "lon": 14}}
+    assert "# local settings" in weather.CONFIG_PATH.read_text()

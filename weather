@@ -425,9 +425,11 @@ def update_config(**updates) -> None:
         *sect, key = dotted.split(".")
         by_section.setdefault(tuple(sect), []).append((key, value))
 
+    if root_keys := by_section.pop((), []):
+        first_table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
+        lines[first_table:first_table] = [f"{k} = {_toml_format_value(v)}" for k, v in root_keys]
+
     for sect, kvs in list(by_section.items()):
-        if not sect:
-            continue
         header = "[" + ".".join(sect) + "]"
         for i, line in enumerate(lines):
             if line.strip() == header:
@@ -441,8 +443,7 @@ def update_config(**updates) -> None:
     for sect, kvs in by_section.items():
         if lines and lines[-1].strip() != "":
             lines.append("")
-        if sect:
-            lines.append("[" + ".".join(sect) + "]")
+        lines.append("[" + ".".join(sect) + "]")
         lines.extend(f"{k} = {_toml_format_value(v)}" for k, v in kvs)
 
     CONFIG_PATH.write_text("\n".join(lines) + "\n")

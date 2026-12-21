@@ -62,7 +62,7 @@ otp import -            # otpauth-migration:// URIs on stdin, one per line
 otp import -n ...       # dry run
 otp list                # OTP entries (alias: ls)
 otp code NAME           # print the current code
-otp setup               # one-time, interactive: dedicated GPG key with your passphrase + pass init
+otp setup               # one-time, interactive: dedicated GPG key for the OTP folder
 ```
 
 Getting the accounts over: in Authenticator, *Transfer accounts → Export* shows one or more QR codes
@@ -74,17 +74,19 @@ works like a mirror. Or photograph it with another device.
 Each account becomes `otp/ISSUER/ACCOUNT` (prefix via `OTP_PASS_PREFIX`). Existing entries are never
 overwritten, so re-importing is safe. HOTP (counter) accounts are skipped, because pass would advance the
 counter separately from the phone. Seeds go to `pass otp insert` over stdin, never on the command line,
-and are blanked out of any error it prints. Needs `otp setup` (or `pass init <gpg-key>`) first and `oathtool`
+and are blanked out of any error it prints. Needs `otp setup` or an already initialized store, plus `oathtool`
 (`apt install pass-otp oathtool`). Emacs wrappers: `sta:otp-copy` / `sta:otp-import` in
 `~/.emacs.d`.
 
 **Encryption.** Each account is one GPG-encrypted file `~/.password-store/otp/ISSUER/ACCOUNT.gpg` holding
-its `otpauth://` URI (the seed), encrypted to the key in `~/.password-store/.gpg-id`. File names are not
-encrypted. Importing only needs the public key; showing a code needs the secret key, which gpg-agent uses
-once it has the key's passphrase.
+its `otpauth://` URI (the seed). `otp setup` runs `pass init -p otp <key>` (or your `OTP_PASS_PREFIX`)
+and writes `otp/.gpg-id`, leaving the store's root key alone. The folder must be new or empty because
+`pass init` would re-encrypt existing entries. If you already use the store's key, skip setup and import
+as before. File names are not encrypted. Importing only needs the public key; showing a code needs the
+secret key, which gpg-agent uses once it has the key's passphrase.
 
 **Passphrase.** `otp setup` asks for name, email, expiry (Enter takes the defaults; `--uid`/`--expire` skip
-them) and a passphrase, creates a dedicated ed25519 key protected by it and runs `pass init` to it. When a
+them) and a passphrase, then creates a dedicated ed25519 key protected by it. When a
 code is needed, gpg's pinentry dialog asks for the passphrase (from Emacs too) and gpg-agent caches it for
 10 min since last use, 2 h at most (`default-cache-ttl` / `max-cache-ttl` in `~/.gnupg/gpg-agent.conf`;
 `gpgconf --reload gpg-agent` forgets it now).

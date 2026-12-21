@@ -44,7 +44,11 @@ data = sys.stdin.read()
 with open(os.environ["FAKE_PASS_LOG"], "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "stdin": data}) + "\n")
 args = sys.argv[1:]
-if args[:2] == ["otp", "insert"]:
+if args[:2] == ["init", "-p"]:
+    folder = os.path.join(store, args[2])
+    os.makedirs(folder, exist_ok=True)
+    open(os.path.join(folder, ".gpg-id"), "w").write(args[3] + "\n")
+elif args[:2] == ["otp", "insert"]:
     name = args[-1]
     if name in os.environ.get("FAKE_PASS_FAIL", "").split(","):
         print("Cannot parse OTP key URI: " + data.strip(), file=sys.stderr)
@@ -360,8 +364,43 @@ def test_setup_prompts_and_creates_key_with_passphrase(otp, setup_env, store, ca
     assert gen["stdin"] == "hunter2 horse"                     # over stdin only
     assert not any("hunter2" in a for a in gen["argv"])
     assert "hunter2" not in out + err
-    assert ["init", FPR] in [c["argv"] for c in store.calls()]
+    assert [c["argv"] for c in store.calls()] == [["init", "-p", "otp", FPR]]
     assert "expires: 2y" in out
+
+
+def test_setup_custom_prefix_and_import_without_root_key(otp, setup_env, store, capsys, monkeypatch):
+    (store / ".gpg-id").unlink()
+    monkeypatch.setenv("OTP_PASS_PREFIX", "private/2fa")
+    folder = store / "private/2fa"
+    folder.mkdir(parents=True)
+    answers, _ = setup_env
+    answers(["", "", "", ""], ["pw", "pw"])
+    rc, _, err = run(otp, capsys, "setup")
+    assert rc == 0, err
+    assert store.calls()[0]["argv"] == ["init", "-p", "private/2fa", FPR]
+    rc, _, err = run(otp, capsys, "import", "-", stdin=PI_WITH_ISSUER, monkeypatch=monkeypatch)
+    assert rc == 0, err
+    assert store.calls()[1]["argv"] == ["otp", "insert", "private/2fa/raspberrypi/pi@raspberrypi"]
+
+
+@pytest.mark.parametrize("existing", [".gpg-id", "account.gpg"])
+def test_setup_refuses_existing_key_or_entries_before_keygen(otp, setup_env, store, capsys, existing):
+    _, gpg_calls = setup_env
+    (store / "otp").mkdir()
+    (store / "otp" / existing).write_text("existing")
+    rc, _, err = run(otp, capsys, "setup")
+    assert rc == 2 and "not an empty directory" in err
+    assert gpg_calls() == [] and store.calls() == []
+
+
+@pytest.mark.parametrize("prefix", ["", ".", "..", "/otp", "link/otp"])
+def test_setup_requires_store_subfolder(otp, setup_env, store, capsys, monkeypatch, prefix):
+    _, gpg_calls = setup_env
+    (store / "link").symlink_to(store)
+    monkeypatch.setenv("OTP_PASS_PREFIX", prefix)
+    rc, _, err = run(otp, capsys, "setup")
+    assert rc == 2 and err
+    assert gpg_calls() == [] and store.calls() == []
 
 
 def test_setup_defaults_and_reprompts(otp, setup_env, capsys):

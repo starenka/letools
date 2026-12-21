@@ -42,3 +42,20 @@ def test_matching_location_reuses_fresh_and_stale_cache(weather, forecast, capsy
     sys.argv.append("--force")
     assert weather.main() == 0
     assert json.loads(capsys.readouterr().out)["stale"] is True
+
+
+def test_incomplete_aladin_runs_fall_back_to_last_forecast(weather, monkeypatch, capsys):
+    location = {"lat": 50, "lon": 14, "timezone": "UTC"}
+    monkeypatch.setattr(weather, "load_config", lambda: {"provider": "aladin", "location": location})
+    weather.save_cache("aladin", location, "Prague", {"current": {"temp_c": 8}}, "10:00")
+
+    def partial_run(param, run_dt):
+        if param == "SURFSNOWFALL":
+            raise OSError("not published")
+        return weather.CACHE_DIR / param
+
+    monkeypatch.setattr(weather, "_aladin_ensure_cached", partial_run)
+    monkeypatch.setattr(weather, "_aladin_series", Mock(side_effect=AssertionError("incomplete run")))
+    assert weather.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["stale"] and result["current"]["temp_c"] == 8

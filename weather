@@ -287,7 +287,6 @@ def fetch_aladin(lat: float, lon: float, tz: str, config: dict) -> dict:
     now_utc = datetime.now(timezone.utc)
     now_hour = now_utc.replace(minute=0, second=0, microsecond=0)
 
-    precip_path = temp_path = snow_path = None
     for run_dt in _aladin_run_candidates(now_utc):
         try:
             precip_path = _aladin_ensure_cached("SURFPREC_TOTAL", run_dt)
@@ -296,8 +295,8 @@ def fetch_aladin(lat: float, lon: float, tz: str, config: dict) -> dict:
             break
         except OSError:
             continue  # that run isn't published (yet) - try the previous one
-    if precip_path is None:
-        raise OSError("no ALADIN run available (checked recent 00/06/12/18Z runs)")
+    else:
+        raise OSError("no complete ALADIN run available (checked recent 00/06/12/18Z runs)")
 
     # Generous buffer: "now" can already be several steps into the run by the
     # time it's published.

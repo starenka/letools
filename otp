@@ -1,0 +1,341 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = ["zxing-cpp>=2.2", "opencv-python>=4.10"]
+# ///
+"""TOTP codes from pass + pass-otp; import from a Google Authenticator export.
+
+Usage:
+    otp import                 # scan the Authenticator export QR(s) with the webcam
+    otp import IMG...          # ...or from photos of them
+    otp import -               # otpauth-migration:// URIs on stdin, one per line
+    otp import -n ...          # dry run: show what would be imported
+    otp list                   # OTP entries in the password store
+    otp code NAME              # current code for NAME
+
+Authenticator: Transfer accounts -> Export shows one or more QR codes
+(otpauth-migration://, all seeds in one blob); exporting keeps the accounts on
+the phone. Each account becomes a pass-otp entry PREFIX/ISSUER/ACCOUNT
+(PREFIX = $OTP_PASS_PREFIX, default "otp"). Existing entries are never
+overwritten; HOTP (counter) accounts are skipped, as pass would advance the
+counter independently of the phone.
+"""
+import argparse
+import base64
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+MIGRATION = "otpauth-migration://"
+ALGORITHMS = {2: "SHA256", 3: "SHA512", 4: "MD5"}  # 0/1 -> SHA1
+
+
+class Fatal(Exception):
+    pass
+
+
+@dataclass
+class Entry:
+    type: str
+    issuer: str
+    account: str
+    secret: str  # base32, unpadded
+    algorithm: str = "SHA1"
+    digits: int = 6
+    counter: int = 0
+
+    def uri(self) -> str:
+        """otpauth:// key URI, as pass-otp parses it."""
+        label = quote(self.account or "unnamed", safe="")
+        if self.issuer:
+            label = f"{quote(self.issuer, safe='')}:{label}"
+        uri = f"otpauth://{self.type}/{label}?secret={self.secret}"
+        if self.issuer:
+            uri += f"&issuer={quote(self.issuer, safe='')}"
+        uri += f"&algorithm={self.algorithm}&digits={self.digits}"
+        return uri + (f"&counter={self.counter}" if self.type == "hotp" else "&period=30")
+
+
+@dataclass
+class Batch:
+    entries: list[Entry]
+    index: int
+    size: int
+    id: int
+
+
+def protobuf_fields(data: bytes) -> list[tuple[int, int | bytes]]:
+    pos, fields = 0, []
+
+    def varint() -> int:
+        nonlocal pos
+        n = shift = 0
+        while True:
+            b = data[pos]
+            pos += 1
+            n |= (b & 0x7F) << shift
+            shift += 7
+            if b < 0x80:
+                return n
+
+    while pos < len(data):
+        key = varint()
+        match key & 7:
+            case 0:
+                fields.append((key >> 3, varint()))
+            case 2:
+                n = varint()
+                fields.append((key >> 3, data[pos:pos + n]))
+                pos += n
+            case 1:
+                pos += 8
+            case 5:
+                pos += 4
+            case wt:
+                raise ValueError(f"unsupported protobuf wire type {wt}")
+    return fields
+
+
+def _entry(data: bytes) -> Entry:
+    f = dict(protobuf_fields(data))
+    issuer = f.get(3, b"").decode()
+    account = f.get(2, b"").decode()
+    prefix, sep, rest = account.partition(":")
+    if sep and (not issuer or prefix == issuer):
+        issuer, account = prefix, rest.lstrip()
+    return Entry(
+        type="hotp" if f.get(6) == 1 else "totp",
+        issuer=issuer,
+        account=account,
+        secret=base64.b32encode(f.get(1, b"")).decode().rstrip("="),
+        algorithm=ALGORITHMS.get(f.get(4), "SHA1"),
+        digits=8 if f.get(5) == 2 else 6,
+        counter=f.get(7, 0),
+    )
+
+
+def decode_migration(text: str) -> Batch | None:
+    """Decode an otpauth-migration:// URI; None if TEXT isn't one."""
+    if not text.startswith(MIGRATION):
+        return None
+    try:
+        data = parse_qs(urlsplit(text).query)["data"][0]
+        # parse_qs turns '+' into ' ' when it wasn't percent-encoded
+        fields = protobuf_fields(base64.b64decode(data.replace(" ", "+")))
+    except (KeyError, ValueError, IndexError):
+        return None
+    scalars = {k: v for k, v in fields if isinstance(v, int)}
+    return Batch(entries=[_entry(v) for k, v in fields if k == 1],
+                 index=scalars.get(4, 0), size=scalars.get(3, 1), id=scalars.get(5, 0))
+
+
+def pass_name(entry: Entry, prefix: str) -> str:
+    def clean(s: str) -> str:
+        return re.sub(r"[/\s]+", "_", s.strip())
+
+    parts = [prefix, clean(entry.issuer), clean(entry.account) or "unnamed"]
+    return "/".join(p for p in parts if p)
+
+
+def redact(text: str) -> str:
+    """pass-otp echoes the whole key URI (the seed) in its error messages."""
+    return re.sub(r"otpauth(-migration)?://\S*", "<redacted>", text)
+
+
+def store_dir() -> Path:
+    return Path(os.environ.get("PASSWORD_STORE_DIR") or Path.home() / ".password-store")
+
+
+def prefix() -> str:
+    return os.environ.get("OTP_PASS_PREFIX", "otp")
+
+
+# --- QR sources ----------------------------------------------------------------
+
+def qr_texts_from_image(path: str) -> list[str]:
+    import cv2
+    import zxingcpp
+
+    img = cv2.imread(path)
+    if img is None:
+        raise Fatal(f"cannot read image {path}")
+    return [b.text for b in zxingcpp.read_barcodes(img)]
+
+
+class BatchCollector:
+    """Accumulates migration QR codes until every batch of each export is seen."""
+
+    def __init__(self):
+        self.seen: dict[tuple[int, int], str] = {}  # (batch id, index) -> uri
+        self.sizes: dict[int, int] = {}
+
+    def add(self, text: str) -> bool:
+        if (batch := decode_migration(text)) is not None:
+            self.seen.setdefault((batch.id, batch.index), text)
+            self.sizes[batch.id] = batch.size
+        return self.complete()
+
+    def complete(self) -> bool:
+        return bool(self.sizes) and all(
+            sum(1 for b, _ in self.seen if b == bid) >= size for bid, size in self.sizes.items())
+
+    def status(self) -> str:
+        return f"{len(self.seen)}/{sum(self.sizes.values())} QR codes" if self.sizes else "no QR code yet"
+
+    def uris(self) -> list[str]:
+        return list(self.seen.values())
+
+
+def scan_camera(device: int) -> list[str]:
+    import cv2
+    import numpy as np
+    import zxingcpp
+
+    cap = cv2.VideoCapture(device)
+    if not cap.isOpened():
+        raise Fatal(f"cannot open camera {device}; try --camera N, or pass photos of the QR codes")
+    # OpenCV opens webcams at 640x480: too coarse for a dense export QR from a
+    # fixed-focus laptop camera. MJPG is what gets USB webcams to full HD.
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+    window = "otp import: show the Authenticator export QR (q/Esc to stop)"
+    collector = BatchCollector()
+    try:
+        while not collector.complete():
+            ok, frame = cap.read()
+            if not ok:
+                raise Fatal(f"camera {device} stopped delivering frames")
+            h, w = frame.shape[:2]
+            for b in zxingcpp.read_barcodes(frame, return_errors=True):
+                if b.valid:
+                    collector.add(b.text)
+                # green: decoded; red: a QR is there but unreadable yet (blur/glare/too small)
+                p = b.position
+                corners = [(p.top_left.x, p.top_left.y), (p.top_right.x, p.top_right.y),
+                           (p.bottom_right.x, p.bottom_right.y), (p.bottom_left.x, p.bottom_left.y)]
+                cv2.polylines(frame, [np.array(corners, np.int32)], True,
+                              (0, 255, 0) if b.valid else (0, 0, 255), max(2, w // 400))
+            scale = min(1.0, 960 / w)
+            preview = cv2.resize(frame, None, fx=scale, fy=scale) if scale < 1 else frame
+            cv2.putText(preview, f"{collector.status()}  [{w}x{h}]", (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            cv2.imshow(window, preview)
+            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+    print(f"camera: {collector.status()}", file=sys.stderr)
+    return collector.uris()
+
+
+# --- commands ------------------------------------------------------------------
+
+def require_store() -> Path:
+    store = store_dir()
+    if not (store / ".gpg-id").exists():
+        raise Fatal(f"password store {store} isn't initialised; run `pass init <gpg-key>`")
+    return store
+
+
+def import_uris(uris: list[str], dry_run: bool) -> int:
+    store = require_store()
+    batches = [b for b in map(decode_migration, uris) if b is not None]
+    if not batches:
+        raise Fatal("no otpauth-migration:// QR code found (use Authenticator's Transfer accounts -> Export)")
+    seen: set[str] = set()
+    imported = skipped = failed = 0
+    for batch in batches:
+        for entry in batch.entries:
+            base = name = pass_name(entry, prefix())
+            i = 2
+            while name in seen:
+                name, i = f"{base}-{i}", i + 1
+            seen.add(name)
+            if entry.type == "hotp":
+                reason = "hotp"
+            elif (store / f"{name}.gpg").exists():
+                reason = "exists"
+            elif dry_run:
+                print(f"would import {name}")
+                imported += 1
+                continue
+            else:
+                p = subprocess.run(["pass", "otp", "insert", name], input=entry.uri() + "\n",
+                                   capture_output=True, text=True, check=False)
+                if p.returncode == 0:
+                    print(f"imported {name}")
+                    imported += 1
+                    continue
+                reason = f"pass exit {p.returncode}"
+                failed += 1
+                if err := redact(p.stderr.strip()):
+                    print(f"{name}: {err}", file=sys.stderr)
+            print(f"skipped {name} ({reason})")
+            skipped += 1
+    print(f"{'would import' if dry_run else 'imported'} {imported}, skipped {skipped}")
+    for bid, size in {b.id: b.size for b in batches}.items():
+        have = len({b.index for b in batches if b.id == bid})
+        if have < size:
+            print(f"warning: {size - have} of {size} export QR codes missing, import those too",
+                  file=sys.stderr)
+    return 1 if failed else 0
+
+
+def cmd_import(args) -> int:
+    if any(s.startswith("otpauth") for s in args.sources):
+        raise Fatal("don't pass the URI as an argument (shell history, ps); pipe it: otp import -")
+    if args.sources == ["-"]:
+        uris = [line.strip() for line in sys.stdin if line.strip()]
+    elif args.sources:
+        uris = [t for path in args.sources for t in qr_texts_from_image(path)]
+    else:
+        uris = scan_camera(args.camera)
+    return import_uris(uris, args.dry_run)
+
+
+def cmd_list(_args) -> int:
+    root = store_dir()
+    for path in sorted((root / prefix()).rglob("*.gpg")):
+        print(path.relative_to(root).with_suffix(""))
+    return 0
+
+
+def cmd_code(args) -> int:
+    p = subprocess.run(["pass", "otp", args.name], capture_output=True, text=True, check=False)
+    code = p.stdout.strip()
+    if p.returncode != 0 or not code.isdigit():
+        msg = redact((p.stderr or p.stdout).strip())
+        print(f"otp: pass otp {args.name} failed: {msg}", file=sys.stderr)
+        return 1
+    print(code)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="otp", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("import", help="import a Google Authenticator export")
+    p.add_argument("sources", nargs="*", metavar="IMG", help="QR photos; '-' = URIs on stdin; none = webcam")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.add_argument("--camera", type=int, default=0, metavar="N", help="video device (default 0)")
+    p.set_defaults(func=cmd_import)
+    sub.add_parser("list", aliases=["ls"], help="list OTP entries").set_defaults(func=cmd_list)
+    p = sub.add_parser("code", help="print the current code")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_code)
+    args = ap.parse_args(argv)
+    try:
+        return args.func(args)
+    except Fatal as e:
+        print(f"otp: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

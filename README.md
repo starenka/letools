@@ -48,6 +48,35 @@ Override without editing the script: `BUILTIN_RES` sets the builtin panel's
 `xrandr --mode` (default `1680x1050`); `MONITOR_WIFI_RES="SSID1=RES1,SSID2=RES2"`
 merges into (and can override) the built-in per-SSID resolution table.
 
+### otp
+
+TOTP codes kept in [pass](https://www.passwordstore.org/) +
+[pass-otp](https://github.com/tadfisher/pass-otp): an alternative to Google Authenticator on the
+phone, not a replacement. A `uv run --script` file (`zxing-cpp` + `opencv-python` declared inline,
+only loaded for QR scanning).
+
+```
+otp import              # scan the Authenticator export QR code(s) with the webcam (--camera N)
+otp import IMG...       # ...or read them from photos
+otp import -            # otpauth-migration:// URIs on stdin, one per line
+otp import -n ...       # dry run
+otp list                # OTP entries (alias: ls)
+otp code NAME           # print the current code
+```
+
+Getting the accounts over: in Authenticator, *Transfer accounts → Export* shows one or more QR codes
+(`otpauth-migration://`, every seed in one blob). Exporting keeps the accounts on the phone. The app
+blocks screenshots of that screen, so scan it with the webcam: the preview window closes on its own
+once every QR code of the export has been seen (`q`/Esc stops early). Or photograph it with another
+device.
+
+Each account becomes `otp/ISSUER/ACCOUNT` (prefix via `OTP_PASS_PREFIX`). Existing entries are never
+overwritten, so re-importing is safe. HOTP (counter) accounts are skipped, because pass would advance the
+counter separately from the phone. Seeds go to `pass otp insert` over stdin, never on the command line,
+and are blanked out of any error it prints. Needs `pass init <gpg-key>` first and `oathtool`
+(`apt install pass-otp oathtool`). Emacs wrappers: `sta:otp-copy` / `sta:otp-import` in
+`~/.emacs.d`.
+
 ### player
 
 `playerctl` wrapper defaulting to a specific player (`dog.unix.cantata.Cantata`

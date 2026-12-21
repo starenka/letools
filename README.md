@@ -315,7 +315,8 @@ Config lives in `weather.toml` next to the script (copy `weather.toml.example`
 to get started — see that file for the full schema, including where to get
 free API keys for Mapy.com geocoding and Meteosource). `weather.toml` and
 `.weather-cache/` are gitignored since they hold live API keys and
-location/forecast state.
+location/forecast state. Each provider caches its last successful forecast. Both fresh and offline
+results require matching coordinates and timezone; older cache files without location data need a live refresh.
 
 ### trello
 

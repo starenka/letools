@@ -33,8 +33,8 @@ by file mtime. --force bypasses this and always attempts a live fetch.
 
 If a live fetch is attempted and fails (network down, provider unreachable,
 ...) the last successful response for that provider is served from that same
-cache with stale=true instead. Only when no cache exists yet does the script
-fail with a non-zero exit code.
+cache with stale=true instead. Both paths require matching coordinates and
+timezone. Without a matching cache a failed fetch gives a non-zero exit code.
 
 Subcommands:
   weather location                       show the currently configured location
@@ -505,21 +505,22 @@ def cache_path_for(provider: str) -> Path:
     return CACHE_DIR / f"{provider}.json"
 
 
-def load_cache(provider: str) -> dict | None:
+def load_cache(provider: str, location: dict) -> dict | None:
     path = cache_path_for(provider)
     try:
         with path.open() as f:
-            return json.load(f)
+            cached = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
+    return cached if isinstance(cached, dict) and cached.get("location") == location else None
 
 
-def save_cache(provider: str, place: str, weather: dict, fetched_at: str) -> None:
+def save_cache(provider: str, location: dict, place: str, weather: dict, fetched_at: str) -> None:
     path = cache_path_for(provider)
     try:
         CACHE_DIR.mkdir(exist_ok=True)
         with path.open("w") as f:
-            json.dump({"place": place, "weather": weather, "fetched_at": fetched_at}, f)
+            json.dump({"location": location, "place": place, "weather": weather, "fetched_at": fetched_at}, f)
     except OSError:
         pass
 
@@ -568,11 +569,12 @@ def main() -> int:
 
     provider = config.get("provider", "open-meteo")
     tz = location.get("timezone", "Europe/Prague")
+    cache_location = {"lat": lat, "lon": lon, "timezone": tz}
     now = datetime.now(ZoneInfo(tz)).strftime("%H:%M")
 
     cache_interval = config.get("providers", {}).get(provider, {}).get("cache_interval")
     if not args.force and cache_is_fresh(provider, cache_interval):
-        cached = load_cache(provider)
+        cached = load_cache(provider, cache_location)
         if cached is not None:
             result = {
                 "provider": provider,
@@ -589,7 +591,7 @@ def main() -> int:
     try:
         weather = PROVIDERS[provider](lat, lon, tz, config)
     except (OSError, ValueError, KeyError) as exc:
-        cached = load_cache(provider)
+        cached = load_cache(provider, cache_location)
         if cached is None:
             print(f"fetch failed and no cache available: {exc}", file=sys.stderr)
             return 1
@@ -599,7 +601,7 @@ def main() -> int:
         stale_since = cached["fetched_at"]
     else:
         place = reverse_geocode(lat, lon, config)
-        save_cache(provider, place, weather, now)
+        save_cache(provider, cache_location, place, weather, now)
 
     result = {
         "provider": provider,

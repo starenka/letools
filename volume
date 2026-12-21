@@ -44,8 +44,16 @@ _get_sink_nfo () {
 
 # Target-sink volume as e.g. "42%", or "42M" (M suffix) when muted.
 get-volume () {
+    local nfo volume muted
+    local -a levels
     nfo=$(_get_sink_nfo)
-    volume=$(echo "$nfo" | grep 'Volume' | cut -d '/' -f 4 | sed 's/ //g; s/%$//')
+    mapfile -t levels < <(grep -oP '[0-9]+(?=%)' <<< "${nfo##*Volume:}")
+    # Keep reporting channel two for stereo, or the only channel for mono.
+    volume=${levels[1]:-${levels[0]}}
+    if [[ -z $volume ]]; then
+        echo "volume: cannot read sink volume" >&2
+        return 1
+    fi
     muted=$(echo "$nfo" | grep -oP 'Mute: \K\w+')
     [[ $muted == yes ]] && echo "${volume}M" || echo "${volume}%"
 }
@@ -53,13 +61,16 @@ get-volume () {
 
 # get-volume with the trailing %/M suffix stripped, for numeric comparison.
 _get-volume () {
-    volume=$(get-volume)
+    local volume
+    volume=$(get-volume) || return 1
     echo "${volume%?}"
 }
 
 # +2dB, capped so it won't push the target sink above ~110%.
 volume-up () {
-    [ "$(_get-volume)" -lt 110 ] && pactl -- set-sink-volume "$(_target_sink)" +2dB
+    local current
+    current=$(_get-volume) || return 1
+    [ "$current" -lt 110 ] && pactl -- set-sink-volume "$(_target_sink)" +2dB
 }
 
 

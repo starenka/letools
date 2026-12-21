@@ -36,3 +36,33 @@ def test_monitor_don_without_external_leaves_builtin_on():
     result = run_tool("monitor", "don", MONITOR_STUBS, OUTPUTS="eDP-1 connected\nDP-1 disconnected")
     assert result.returncode != 0 and "no external display" in result.stderr
     assert not result.stdout
+
+
+VOLUME_STUBS = """
+pactl() {
+    case "$*" in
+        "get-default-sink") echo test ;;
+        "list short sinks") echo '1 test module RUNNING' ;;
+        "list sinks") printf 'Name: test\\nMute: %s\\nVolume: %s\\n' "$MUTED" "$CHANNELS" ;;
+        *) echo "$@" ;;
+    esac
+}
+"""
+
+
+@pytest.mark.parametrize(("command", "muted", "channels", "expected"), [
+    ("level", "no", "mono: 32768 / 50% / -18.06 dB", "50%"),
+    ("level", "yes", "mono: 32768 / 50% / -18.06 dB", "50M"),
+    ("up", "no", "mono: 32768 / 50% / -18.06 dB", "-- set-sink-volume test +2dB"),
+    ("level", "no", "front-left: 32768 / 50% / -18 dB, front-right: 65536 / 100% / 0 dB", "100%"),
+])
+def test_volume_channels(command, muted, channels, expected):
+    result = run_tool("volume", command, VOLUME_STUBS, MUTED=muted, CHANNELS=channels)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+def test_volume_up_refuses_unreadable_level():
+    result = run_tool("volume", "up", VOLUME_STUBS, MUTED="no", CHANNELS="")
+    assert result.returncode != 0 and "cannot read sink volume" in result.stderr
+    assert not result.stdout

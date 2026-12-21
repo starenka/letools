@@ -62,20 +62,36 @@ otp import -            # otpauth-migration:// URIs on stdin, one per line
 otp import -n ...       # dry run
 otp list                # OTP entries (alias: ls)
 otp code NAME           # print the current code
+otp setup               # one-time, interactive: dedicated GPG key with your passphrase + pass init
 ```
 
 Getting the accounts over: in Authenticator, *Transfer accounts → Export* shows one or more QR codes
 (`otpauth-migration://`, every seed in one blob). Exporting keeps the accounts on the phone. The app
 blocks screenshots of that screen, so scan it with the webcam: the preview window closes on its own
-once every QR code of the export has been seen (`q`/Esc stops early). Or photograph it with another
-device.
+once every QR code of the export has been seen (`q`/Esc stops early). The preview is mirrored so aiming
+works like a mirror. Or photograph it with another device.
 
 Each account becomes `otp/ISSUER/ACCOUNT` (prefix via `OTP_PASS_PREFIX`). Existing entries are never
 overwritten, so re-importing is safe. HOTP (counter) accounts are skipped, because pass would advance the
 counter separately from the phone. Seeds go to `pass otp insert` over stdin, never on the command line,
-and are blanked out of any error it prints. Needs `pass init <gpg-key>` first and `oathtool`
+and are blanked out of any error it prints. Needs `otp setup` (or `pass init <gpg-key>`) first and `oathtool`
 (`apt install pass-otp oathtool`). Emacs wrappers: `sta:otp-copy` / `sta:otp-import` in
 `~/.emacs.d`.
+
+**Encryption.** Each account is one GPG-encrypted file `~/.password-store/otp/ISSUER/ACCOUNT.gpg` holding
+its `otpauth://` URI (the seed), encrypted to the key in `~/.password-store/.gpg-id`. File names are not
+encrypted. Importing only needs the public key; showing a code needs the secret key, which gpg-agent uses
+once it has the key's passphrase.
+
+**Passphrase.** `otp setup` asks for name, email, expiry (Enter takes the defaults; `--uid`/`--expire` skip
+them) and a passphrase, creates a dedicated ed25519 key protected by it and runs `pass init` to it. When a
+code is needed, gpg's pinentry dialog asks for the passphrase (from Emacs too) and gpg-agent caches it for
+10 min since last use, 2 h at most (`default-cache-ttl` / `max-cache-ttl` in `~/.gnupg/gpg-agent.conf`;
+`gpgconf --reload gpg-agent` forgets it now).
+
+The seeds are as safe as that passphrase: copies of the files (backups, a stolen laptop) are useless without
+it. It doesn't help against programs running as you while the agent has it cached, root, or a keylogger.
+Forgetting it means re-importing from the phone. Details: the docstring at the top of `otp`.
 
 ### player
 

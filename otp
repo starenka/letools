@@ -12,6 +12,7 @@ Usage:
     otp import -n ...          # dry run: show what would be imported
     otp list                   # OTP entries in the password store
     otp code NAME              # current code for NAME
+    otp setup                  # one-time, interactive: dedicated GPG key + pass init
 
 Authenticator: Transfer accounts -> Export shows one or more QR codes
 (otpauth-migration://, all seeds in one blob); exporting keeps the accounts on
@@ -19,11 +20,43 @@ the phone. Each account becomes a pass-otp entry PREFIX/ISSUER/ACCOUNT
 (PREFIX = $OTP_PASS_PREFIX, default "otp"). Existing entries are never
 overwritten; HOTP (counter) accounts are skipped, as pass would advance the
 counter independently of the phone.
+
+Storage and encryption
+    Plain pass + pass-otp. Each account is one file
+    ~/.password-store/otp/ISSUER/ACCOUNT.gpg holding its otpauth:// key URI
+    (the seed). It is GPG-encrypted to the key in ~/.password-store/.gpg-id: a
+    random session key (AES) encrypts the file, and is itself encrypted to that
+    key's encryption subkey. Directory and file names (which services you
+    use) are NOT encrypted. Encrypting needs only the public key, so
+    `otp import` never asks for anything. Computing a code (`pass otp` ->
+    gpg decrypt -> oathtool, seed + current time) needs the secret key,
+    which gpg-agent only uses once it has the key's passphrase.
+
+Passphrase
+    `otp setup` asks for a name, email, expiry and a passphrase, creates a
+    dedicated GPG key (ed25519) protected by that passphrase, and runs
+    `pass init` to it. The passphrase reaches gpg over stdin, never argv.
+    When a code is needed gpg-agent asks for it through its pinentry dialog
+    (also from the Emacs daemon, which has DISPLAY) and then caches it:
+    10 min since last use, 2 h at most (default-cache-ttl / max-cache-ttl in
+    ~/.gnupg/gpg-agent.conf). `gpgconf --reload gpg-agent` forgets it now.
+
+Threat model
+    The seeds are as safe as the passphrase. Protects them against copies of
+    the files (backups, synced dotfiles, a stolen laptop even with an
+    unencrypted disk, as long as the passphrase is strong). Does not protect
+    against: anything running as you while gpg-agent has the passphrase
+    cached (it can ask the agent to decrypt), root, or a keylogger. File and
+    directory names (which services you use) are never encrypted. Losing the
+    key or forgetting the passphrase means re-importing from the phone, which
+    keeps its own copy.
 """
 import argparse
 import base64
+import getpass
 import os
 import re
+import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -222,6 +255,8 @@ def scan_camera(device: int) -> list[str]:
                               (0, 255, 0) if b.valid else (0, 0, 255), max(2, w // 400))
             scale = min(1.0, 960 / w)
             preview = cv2.resize(frame, None, fx=scale, fy=scale) if scale < 1 else frame
+            # mirror the preview only (aiming works like a mirror); decoding uses the raw frame
+            preview = cv2.flip(preview, 1)
             cv2.putText(preview, f"{collector.status()}  [{w}x{h}]", (10, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
             cv2.imshow(window, preview)
@@ -232,6 +267,81 @@ def scan_camera(device: int) -> list[str]:
         cv2.destroyAllWindows()
     print(f"camera: {collector.status()}", file=sys.stderr)
     return collector.uris()
+
+
+# --- setup: an interactive, dedicated GPG key for the store ---------------------
+
+EXPIRY_RE = re.compile(r"never|0|\d+[dwmy]?|\d{4}-\d{2}-\d{2}")
+
+
+def interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def ask(prompt: str, default: str, valid=lambda v: True, error: str = "") -> str:
+    """Prompt with a default (Enter accepts it)."""
+    while True:
+        value = input(f"{prompt} [{default}]: ").strip() or default
+        if valid(value):
+            return value
+        print(f"  {error}")
+
+
+def confirm(prompt: str) -> bool:
+    return input(f"{prompt} [Y/n]: ").strip().lower() in ("", "y", "yes")
+
+
+def key_identity(args) -> tuple[str, str]:
+    """gpg user id and expiry for the new key, from flags or prompts."""
+    if args.uid:
+        uid = args.uid
+    else:
+        name = ask("Name", "otp")
+        email = ask("Email", f"{getpass.getuser()}@{socket.gethostname()}",
+                    lambda v: re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", v) is not None,
+                    "not an email address")
+        uid = f"{name} <{email}>"
+    expire = args.expire or ask(
+        "Expiry: never, 1y, 6m, 30d or YYYY-MM-DD", "never", lambda v: EXPIRY_RE.fullmatch(v) is not None,
+        "expiry must be never, 0, N[d|w|m|y] or YYYY-MM-DD")
+    return uid, expire
+
+
+def read_passphrase() -> str:
+    while True:
+        first = getpass.getpass("Passphrase for the new key: ")
+        if not first:
+            print("  empty passphrase; the seeds would be readable by anyone with the files")
+        elif getpass.getpass("Repeat it: ") != first:
+            print("  they don't match")
+        else:
+            return first
+
+
+def cmd_setup(args) -> int:
+    """One-time: a dedicated GPG key with your passphrase, and `pass init` to it."""
+    if not interactive():
+        raise Fatal("otp setup is interactive; run it in a terminal")
+    uid, expire = key_identity(args)
+    print(f"new GPG key: {uid}, ed25519, expires: {expire}")
+    if expire != "never":
+        print("  after expiry, imports fail until you extend it: gpg --quick-set-expire <fpr> 1y")
+    if not confirm("Create it?"):
+        print("nothing created")
+        return 1
+    passphrase = read_passphrase()
+    p = subprocess.run(["gpg", "--batch", "--status-fd", "1", "--pinentry-mode", "loopback",
+                        "--passphrase-fd", "0", "--quick-gen-key", uid, "default", "default", expire],
+                       input=passphrase, capture_output=True, text=True, check=False)
+    fpr = next((ln.split()[-1] for ln in p.stdout.splitlines() if "KEY_CREATED" in ln), None)
+    if p.returncode != 0 or not fpr:
+        raise Fatal(f"gpg key generation failed: {p.stderr.strip()}")
+    print(f"created key {fpr} ({uid})")
+    if subprocess.run(["pass", "init", fpr], check=False).returncode != 0:
+        raise Fatal(f"`pass init {fpr}` failed")
+    print("done. `otp code` asks for this passphrase via gpg's dialog; gpg-agent then remembers it "
+          "for 10 min (2 h max)")
+    return 0
 
 
 # --- commands ------------------------------------------------------------------
@@ -329,6 +439,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("code", help="print the current code")
     p.add_argument("name")
     p.set_defaults(func=cmd_code)
+    p = sub.add_parser("setup", help="one-time, interactive: dedicated GPG key + pass init")
+    p.add_argument("--uid", help='gpg user id for the new key, skips the name/email prompts')
+    p.add_argument("--expire", help="key expiry (never, 1y, 6m, 30d, YYYY-MM-DD), skips the prompt")
+    p.set_defaults(func=cmd_setup)
     args = ap.parse_args(argv)
     try:
         return args.func(args)

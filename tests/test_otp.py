@@ -68,7 +68,7 @@ class Store(type(Path())):
 
 
 @pytest.fixture
-def store(tmp_path, monkeypatch):
+def store(tmp_path, monkeypatch, otp):
     store = Store(tmp_path / "store")
     store.mkdir()
     (store / ".gpg-id").write_text("KEYID\n")
@@ -308,3 +308,98 @@ def test_import_refuses_uri_as_argument(otp, store, capsys):
     assert rc == 2 and "otp import -" in err
     assert "data=" not in err
     assert store.calls() == []
+
+
+# --- setup: interactive key creation --------------------------------------------
+
+FAKE_GPG = r'''#!/usr/bin/env python3
+import json, os, sys
+data = sys.stdin.read()
+with open(os.environ["FAKE_GPG_LOG"], "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "stdin": data}) + "\n")
+if os.environ.get("FAKE_GPG_FAIL"):
+    print("gpg: key generation failed: boom", file=sys.stderr)
+    sys.exit(2)
+print("[GNUPG:] KEY_CREATED B 492E0046C23F7B3C7A9D9634D40F25908D560504")
+'''
+FPR = "492E0046C23F7B3C7A9D9634D40F25908D560504"
+
+
+@pytest.fixture
+def setup_env(otp, store, tmp_path, monkeypatch):
+    gpg = tmp_path / "bin" / "gpg"
+    gpg.write_text(FAKE_GPG.replace("/usr/bin/env python3", sys.executable, 1))
+    gpg.chmod(gpg.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "gpg.log"
+    monkeypatch.setenv("FAKE_GPG_LOG", str(log))
+    monkeypatch.setattr(otp, "interactive", lambda: True)
+
+    def answers(replies=(), passphrases=()):
+        r, pp = iter(replies), iter(passphrases)
+        monkeypatch.setattr("builtins.input", lambda prompt="": next(r))
+        monkeypatch.setattr(otp.getpass, "getpass", lambda prompt="": next(pp))
+
+    def gpg_calls():
+        return [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+
+    return answers, gpg_calls
+
+
+def keygen_args(call):
+    argv = call["argv"]
+    return argv[argv.index("--quick-gen-key") + 1:]
+
+
+def test_setup_prompts_and_creates_key_with_passphrase(otp, setup_env, store, capsys):
+    answers, gpg_calls = setup_env
+    answers(["Jane Doe", "jane@example.org", "2y", "y"], ["hunter2 horse", "hunter2 horse"])
+    rc, out, err = run(otp, capsys, "setup")
+    assert rc == 0, err
+    (gen,) = gpg_calls()
+    assert keygen_args(gen) == ["Jane Doe <jane@example.org>", "default", "default", "2y"]
+    assert gen["stdin"] == "hunter2 horse"                     # over stdin only
+    assert not any("hunter2" in a for a in gen["argv"])
+    assert "hunter2" not in out + err
+    assert ["init", FPR] in [c["argv"] for c in store.calls()]
+    assert "expires: 2y" in out
+
+
+def test_setup_defaults_and_reprompts(otp, setup_env, capsys):
+    answers, gpg_calls = setup_env
+    answers(["", "not-an-email", "", "soon", "", ""], ["", "a", "b", "pw", "pw"])
+    rc, out, err = run(otp, capsys, "setup")
+    assert rc == 0, err
+    uid, _, _, expire = keygen_args(gpg_calls()[0])
+    assert uid.startswith("otp <") and expire == "never"
+    assert "not an email" in out and "expiry must be" in out
+    assert "empty passphrase" in out and "don't match" in out
+    assert gpg_calls()[0]["stdin"] == "pw"
+
+
+def test_setup_can_be_declined(otp, setup_env, store, capsys):
+    answers, gpg_calls = setup_env
+    answers(["", "", "", "n"])
+    rc, _, _ = run(otp, capsys, "setup")
+    assert rc == 1 and gpg_calls() == [] and store.calls() == []
+
+
+def test_setup_flags_skip_prompts(otp, setup_env, capsys):
+    answers, gpg_calls = setup_env
+    answers(["y"], ["pw", "pw"])
+    rc, _, err = run(otp, capsys, "setup", "--uid", "X <x@y.z>", "--expire", "1y")
+    assert rc == 0, err
+    assert keygen_args(gpg_calls()[0]) == ["X <x@y.z>", "default", "default", "1y"]
+
+
+def test_setup_needs_a_terminal(otp, setup_env, capsys, monkeypatch):
+    monkeypatch.setattr(otp, "interactive", lambda: False)
+    rc, _, err = run(otp, capsys, "setup")
+    assert rc == 2 and "terminal" in err
+
+
+def test_setup_keygen_failure_skips_pass_init(otp, setup_env, store, capsys, monkeypatch):
+    answers, _ = setup_env
+    answers(["", "", "", ""], ["pw", "pw"])
+    monkeypatch.setenv("FAKE_GPG_FAIL", "1")
+    rc, _, err = run(otp, capsys, "setup")
+    assert rc == 2 and "boom" in err and store.calls() == []

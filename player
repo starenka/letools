@@ -27,7 +27,7 @@ _playpause () {
 }
 
 _current () {
-    playerctl -p $PLAYER metadata -f '{{title}} - {{artist}'
+    playerctl -p $PLAYER metadata -f '{{title}} - {{artist}}'
 }
 
 _volume-up () {

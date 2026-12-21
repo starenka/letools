@@ -4,8 +4,7 @@
 #
 #   brightness up|u    +3%, but only while current level is <= max (no-op
 #                       once brightnessctl reports we're already at/above it)
-#   brightness down|d  -3%, or straight to raw level 100 once we're below the
-#                       raw-value floor of 1000 (avoids crawling to near-zero)
+#   brightness down|d  -3% of maximum, stopping at 1% (at least one raw unit)
 #
 # Requires: brightnessctl (apt install brightnessctl)
 
@@ -18,14 +17,19 @@ brightness-up () {
     fi
 }
 
-# -3%, but once the raw value drops below 1000 jump straight to raw level
-# 100 instead of continuing to step down by percent (keeps low end usable).
 brightness-down () {
-    if [ "$(brightnessctl g)" -ge "1000" ]; then
-        brightnessctl -q s 3%-
-    else
-        brightnessctl -q s 100
+    local current max floor step target
+    current=$(brightnessctl g) || return 1
+    max=$(brightnessctl m) || return 1
+    if [[ ! $current =~ ^[0-9]+$ || ! $max =~ ^[1-9][0-9]*$ ]]; then
+        echo "brightness: invalid level or maximum" >&2
+        return 1
     fi
+    floor=$(( (max + 99) / 100 ))
+    (( current > floor )) || return 0
+    step=$(( (max * 3 + 50) / 100 ))
+    target=$(( current - (step > 0 ? step : 1) ))
+    brightnessctl -q s "$(( target < floor ? floor : target ))"
 }
 
 case $1 in

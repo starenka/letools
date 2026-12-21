@@ -66,3 +66,27 @@ def test_volume_up_refuses_unreadable_level():
     result = run_tool("volume", "up", VOLUME_STUBS, MUTED="no", CHANNELS="")
     assert result.returncode != 0 and "cannot read sink volume" in result.stderr
     assert not result.stdout
+
+
+BRIGHTNESS_STUBS = """
+brightnessctl() {
+    case "$1" in
+        g) echo "$CURRENT" ;;
+        m) echo "$MAX" ;;
+        *) echo "$@" ;;
+    esac
+}
+"""
+
+
+@pytest.mark.parametrize(("current", "maximum", "expected"), [
+    (50, 255, "-q s 42"),
+    (4, 255, "-q s 3"),
+    (2, 10, "-q s 1"),
+    (100, 10000, ""),
+    (50, 10000, ""),
+])
+def test_brightness_down(current, maximum, expected):
+    result = run_tool("brightness", "down", BRIGHTNESS_STUBS, CURRENT=str(current), MAX=str(maximum))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected

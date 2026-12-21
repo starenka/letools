@@ -21,8 +21,8 @@ idempotent (`ln -sf`).
 Screen backlight control via `brightnessctl`.
 
 ```
-brightness up|u      # +3%, or straight to 100% if currently very low
-brightness down|d    # -3%
+brightness up|u      # +3%
+brightness down|d    # -3% of maximum, no change at or below 1% (rounded up)
 ```
 
 Requires `brightnessctl` (`apt install brightnessctl`).

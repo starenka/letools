@@ -40,6 +40,9 @@ monitor doff           # builtin on + external off, then awesome.restart()
 monitor watch          # daemon: run don/doff when the external output (dock) connects/disconnects
 ```
 
+`external` and `don` enable the first connected external display in `xrandr` order and leave other
+external displays untouched. `doff` disables all external displays.
+
 `watch` listens to udev DRM hotplug events (`udevadm monitor`), debounces them
 and only acts when the external-connected state actually changes. It needs
 `DISPLAY`, so start it from your X autostart (e.g. awesome's `run_once` list).

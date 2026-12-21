@@ -50,7 +50,7 @@ reload-awesome () {
     pkill -USR1 -x xtrlock-pam
 }
 
-# Name of the connected external output (DisplayPort/HDMI), if any.
+# Connected external outputs (DisplayPort/HDMI), in xrandr order.
 get-ext-dev () {
     xrandr | grep -E '(^DP|HDMI).* connected' | cut -d' ' -f1
 }
@@ -75,12 +75,17 @@ builtin-off () {
 }
 
 external-on () {
-    local EXTERNAL_RES
+    local EXTERNAL_RES output
+    output=$(get-ext-dev | head -n1)
+    if [[ -z "$output" ]]; then
+        echo "monitor: no external display connected" >&2
+        return 1
+    fi
     EXTERNAL_RES=$(get_external_res)
     if [[ "$EXTERNAL_RES" == auto ]]; then
-        xrandr --output "$(get-ext-dev)" --auto
+        xrandr --output "$output" --auto
     else
-        xrandr --output "$(get-ext-dev)" --mode "$EXTERNAL_RES"
+        xrandr --output "$output" --mode "$EXTERNAL_RES"
     fi
 }
 
@@ -95,7 +100,7 @@ external-off () {
 # Dock mode: external monitor on, builtin off — only if an external output
 # is actually connected — then restart awesome so it picks up the change.
 external-on-builtin-off () {
-    [[ ! -z "$(get-ext-dev)" ]] && external-on && builtin-off && reload-awesome
+    external-on && builtin-off && reload-awesome
 }
 
 # Undock mode: builtin on, external off, then restart awesome.

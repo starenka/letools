@@ -4,7 +4,7 @@
 TIME accepts one of:
   +30m, +2h, +1d, +1w      relative offset (units: s/m/h/d/w)
   "tomorrow HH:MM[:SS]"    next calendar day at that wall-clock time
-  2026-09-20T21:00[:00]    ISO 8601 datetime
+  2026-09-20T21:00[:00]    ISO 8601 datetime (local unless given Z or an offset)
 
 TIME is resolved to an absolute datetime and handed to a transient
 `systemd --user` timer (`systemd-run --on-calendar=...`), which fires
@@ -47,11 +47,15 @@ def parse_time(value: str, now: dt.datetime) -> dt.datetime:
 
 def schedule(target: dt.datetime, title: str, message: str) -> None:
     """Register a one-shot systemd --user timer that fires notify-send at `target`."""
+    if target.tzinfo is None:
+        calendar = f"{target:%Y-%m-%d %H:%M:%S}"
+    else:
+        calendar = f"{target.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M:%S} UTC"
     subprocess.run(
         [
             "systemd-run",
             "--user",
-            f"--on-calendar={target:%Y-%m-%d %H:%M:%S}",
+            f"--on-calendar={calendar}",
             "--description=alarm",
             "--",
             "notify-send",
@@ -78,6 +82,9 @@ def main() -> None:
     except ValueError as e:
         sys.exit(str(e))
 
+    if target.tzinfo is not None:
+        target = target.astimezone()
+        now = now.astimezone()
     delay = (target - now).total_seconds()
     if delay <= 0:
         sys.exit(f"{target:%Y-%m-%d %H:%M:%S} is in the past")

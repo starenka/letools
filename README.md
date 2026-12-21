@@ -189,7 +189,8 @@ alarm TIME MESSAGE [TITLE]
 ```
 +30m | +2h | +1d | +1w          relative offset (units: s/m/h/d/w)
 "tomorrow HH:MM[:SS]"           next calendar day at that wall-clock time
-2026-09-20T21:00[:00]           ISO 8601 datetime
+2026-09-20T21:00[:00]           ISO 8601 datetime (local time)
+2026-09-20T21:00Z               UTC; numeric offsets such as +02:00 also work
 ```
 
 `TITLE` defaults to `"alarm"`. Requires `notify-send` and a running

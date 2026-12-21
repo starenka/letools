@@ -288,6 +288,7 @@ contains both `pyvenv.cfg` and `bin/activate`; otherwise it leaves the directory
 For a `.venv` symlink it removes only the link.
 
 Registry: `$WK_HOME` (default `~/.local/share/wk`), one symlink `NAME -> project dir`.
+The name `.last` is reserved for `wk init` to tell the shell which project to activate.
 `WK_PYTHON` sets the default interpreter. `wk init` also installs `dir-locals.template.el` and
 `envrc.template` as `.dir-locals.el` / `.envrc` (placeholders `{{name}}`, `{{dir}}`), only if the
 file is absent, and adds them to `.git/info/exclude`; skip with `--no-emacs` / `--no-envrc`.

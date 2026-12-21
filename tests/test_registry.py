@@ -113,6 +113,15 @@ def test_rename_conflict_and_invalid(env, capsys):
     assert set(env.registry()) == {"a", "b"}
 
 
+@pytest.mark.parametrize("command", ["rename", "alias"])
+def test_last_name_is_reserved_even_when_marker_is_absent(env, command, capsys):
+    project = mk(env, "a")
+    assert env.run("last", "--clear") == 0
+    assert env.run(command, "a", ".last") == 1
+    assert "reserved" in capsys.readouterr().err
+    assert env.registry() == {"a": str(project)}
+
+
 def test_rm_keeps_project(env):
     p = mk(env, "a", bare=False)
     assert env.run("rm", "a") == 0

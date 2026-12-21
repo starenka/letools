@@ -116,7 +116,7 @@ def test_force_repoints(env, tmp_path):
     assert env.registry() == {"foo": str(other)}
 
 
-@pytest.mark.parametrize("bad", ["a/b", "a b", ""])
+@pytest.mark.parametrize("bad", ["a/b", "a b", "", ".last"])
 def test_invalid_names(env, bad, capsys):
     assert env.run("init", bad, "--bare") == 1
     assert "invalid project name" in capsys.readouterr().err

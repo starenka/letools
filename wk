@@ -127,6 +127,8 @@ def write_atomic(path: Path, text: str) -> None:
 
 def check_name(name: str) -> str:
     """Validate a project name; returns it."""
+    if name == ".last":
+        raise WkError("invalid project name '.last' (reserved for wk init)")
     if not NAME_RE.match(name):
         raise WkError(f"invalid project name {name!r} (use letters, digits, . _ - ; must not start with - or be . / ..)")
     return name

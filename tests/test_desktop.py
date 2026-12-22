@@ -42,6 +42,12 @@ def test_monitor_don_without_external_leaves_builtin_on():
     assert not result.stdout
 
 
+def test_monitor_unknown_command_reports_usage():
+    result = run_tool("monitor", "dno", MONITOR_STUBS)
+    assert result.returncode == 2 and "usage: monitor" in result.stderr
+    assert not result.stdout
+
+
 @pytest.mark.parametrize(("networks", "expected"), [
     (":other\n*:Home:Lab", "--mode 1920x1080"),
     (":Home:Lab\n*:unknown", "--auto"),

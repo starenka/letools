@@ -184,9 +184,16 @@ watch-dock () {
     done
 }
 
+usage () {
+    echo "usage: monitor {external|e|integrated|i|b|d|don|doff|watch}" >&2
+    exit 2
+}
+
+(( $# == 1 )) || usage
 case $1 in
     watch) watch-dock; exit;;
     external|e) read-outputs && apply-layout external; exit;;
     don|doff) read-outputs && apply-layout "$1" && reload-awesome; exit;;
     integrated|i|b|d) read-outputs && apply-layout integrated; exit;;
+    *) usage;;
 esac

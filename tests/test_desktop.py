@@ -18,7 +18,7 @@ xrandr() {
     if [[ $3 == --mode && $FAIL_MODE == yes ]]; then return 1; fi
     if [[ $3 != --off && -n $ENABLED ]]; then OUTPUTS=$ENABLED; fi
 }
-nmcli() { echo "802-11-wireless:test"; }
+nmcli() { echo "*:test"; }
 awesome-client() { cat >/dev/null; echo "$REPLY" >&2; return "${AWESOME_RC:-0}"; }
 pkill() { return "${LOCK_RC:-1}"; }
 """
@@ -40,6 +40,26 @@ def test_monitor_don_without_external_leaves_builtin_on():
     result = run_tool("monitor", "don", MONITOR_STUBS, OUTPUTS="eDP-1 connected\nDP-1 disconnected")
     assert result.returncode != 0 and "no external display" in result.stderr
     assert not result.stdout
+
+
+@pytest.mark.parametrize(("networks", "expected"), [
+    (":other\n*:Home:Lab", "--mode 1920x1080"),
+    (":Home:Lab\n*:unknown", "--auto"),
+    ("", "--auto"),
+])
+def test_monitor_uses_active_ssid_not_profile_name(networks, expected):
+    stubs = MONITOR_STUBS + """
+    nmcli() {
+        case "$*" in
+            *"connection show"*) echo "802-11-wireless:profile" ;;
+            *"IN-USE,SSID"*"--rescan no") echo "$NETWORKS" ;;
+        esac
+    }
+    """
+    result = run_tool("monitor", "external", stubs, OUTPUTS="DP-1 connected 1920x1080+0+0",
+                      NETWORKS=networks, MONITOR_WIFI_RES="profile=800x600,Home:Lab=1920x1080")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"--output DP-1 {expected}"
 
 
 def test_monitor_doff_releases_ghost_then_verifies_panel_before_disabling_live_output():

@@ -32,11 +32,16 @@ fi
 # Resolution to use for the external monitor, keyed off the active Wi-Fi
 # SSID (falls back to "auto" for unknown networks, e.g. wired/unlisted).
 get_external_res() {
-    local CURRENT_SSID
-    CURRENT_SSID=$(nmcli -t -f type,name connection show --active | grep -i wireless | head -n1 | cut -d':' -f2)
-    # empty SSID (no Wi-Fi, e.g. wired via dock) is an invalid array subscript
-    [[ -z "$CURRENT_SSID" ]] && { echo auto; return; }
-    echo "${WIFI_RES[$CURRENT_SSID]:-auto}"
+    local networks line ssid
+    if networks=$(nmcli -t --escape no -f IN-USE,SSID device wifi list --rescan no); then
+        while IFS= read -r line; do
+            [[ $line == \*:?* ]] || continue
+            ssid=${line#*:}
+            echo "${WIFI_RES[$ssid]:-auto}"
+            return
+        done <<< "$networks"
+    fi
+    echo auto
 }
 
 # Ask the running AwesomeWM instance to restart (re-reads layout after an

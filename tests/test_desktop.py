@@ -19,8 +19,8 @@ xrandr() {
     if [[ $3 != --off && -n $ENABLED ]]; then OUTPUTS=$ENABLED; fi
 }
 nmcli() { echo "802-11-wireless:test"; }
-awesome-client() { cat >/dev/null; }
-pkill() { :; }
+awesome-client() { cat >/dev/null; echo "$REPLY" >&2; return "${AWESOME_RC:-0}"; }
+pkill() { return "${LOCK_RC:-1}"; }
 """
 
 
@@ -64,6 +64,18 @@ def test_monitor_does_not_disable_live_output_without_active_replacement(command
     result = run_tool("monitor", command, MONITOR_STUBS, OUTPUTS=outputs)
     assert result.returncode != 0 and result.stderr
     assert "--off" not in result.stdout
+
+
+@pytest.mark.parametrize(("reply", "lock_rc", "error"), [
+    ("Error org.freedesktop.DBus.Error.NoReply: disconnected", "1", ""),
+    ("Error org.freedesktop.DBus.Error.ServiceUnknown", "0", "Awesome restart failed"),
+    ("Error org.freedesktop.DBus.Error.NoReply: disconnected", "3", "lock notification failed"),
+])
+def test_monitor_restart_status(reply, lock_rc, error):
+    result = run_tool("monitor", "don", MONITOR_STUBS, OUTPUTS="DP-1 connected 1920x1080+0+0",
+                      AWESOME_RC="1", REPLY=reply, LOCK_RC=lock_rc)
+    assert result.returncode == int(bool(error))
+    assert error in result.stderr if error else not result.stderr
 
 
 VOLUME_STUBS = """

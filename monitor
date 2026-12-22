@@ -42,12 +42,22 @@ get_external_res() {
 # Ask the running AwesomeWM instance to restart (re-reads layout after an
 # xrandr output change).
 reload-awesome () {
-    # awesome dies before replying, so awesome-client always logs a D-Bus
-    # NoReply error; it's expected, hide it
-    echo 'awesome.restart()' | awesome-client >/dev/null 2>&1
+    local reply rc=0 lock_rc=0
+    # Awesome can exit before replying to the restart request.
+    if ! reply=$(awesome-client <<< 'awesome.restart()' 2>&1); then
+        if [[ $reply != *org.freedesktop.DBus.Error.NoReply* ]]; then
+            echo "monitor: Awesome restart failed: $reply" >&2
+            rc=1
+        fi
+    fi
     # a running lock keeps its old pointer grab/window across the xrandr
     # change (no cursor); have it restart xtrlock
-    pkill -USR1 -x xtrlock-pam
+    pkill -USR1 -x xtrlock-pam || lock_rc=$?
+    if (( lock_rc > 1 )); then
+        echo "monitor: lock notification failed (exit $lock_rc)" >&2
+        rc=1
+    fi
+    return "$rc"
 }
 
 # Read connection and active-mode information from the same xrandr snapshot.

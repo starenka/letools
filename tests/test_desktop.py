@@ -13,7 +13,10 @@ def run_tool(name, command, stubs, **env):
 
 MONITOR_STUBS = """
 xrandr() {
-    if (( $# )); then echo "$@"; else echo "$OUTPUTS"; fi
+    if (( ! $# )); then echo "$OUTPUTS"; return; fi
+    echo "$@"
+    if [[ $3 == --mode && $FAIL_MODE == yes ]]; then return 1; fi
+    if [[ $3 != --off && -n $ENABLED ]]; then OUTPUTS=$ENABLED; fi
 }
 nmcli() { echo "802-11-wireless:test"; }
 awesome-client() { cat >/dev/null; }
@@ -27,7 +30,8 @@ pkill() { :; }
 ])
 def test_monitor_selects_first_external(command, preset, expected):
     result = run_tool("monitor", command, MONITOR_STUBS, MONITOR_WIFI_RES=preset,
-                      OUTPUTS="eDP-1 connected\nHDMI-2 connected\nDP-1 connected")
+                      OUTPUTS="eDP-1 connected 1680x1050+0+0\nHDMI-2 connected\nDP-1 connected",
+                      ENABLED="eDP-1 connected 1680x1050+0+0\nHDMI-2 connected 1680x1050+0+0\nDP-1 connected")
     assert result.returncode == 0, result.stderr
     assert result.stdout == expected
 
@@ -36,6 +40,30 @@ def test_monitor_don_without_external_leaves_builtin_on():
     result = run_tool("monitor", "don", MONITOR_STUBS, OUTPUTS="eDP-1 connected\nDP-1 disconnected")
     assert result.returncode != 0 and "no external display" in result.stderr
     assert not result.stdout
+
+
+def test_monitor_doff_releases_ghost_then_verifies_panel_before_disabling_live_output():
+    result = run_tool("monitor", "doff", MONITOR_STUBS, FAIL_MODE="yes",
+                      OUTPUTS="DP-1 disconnected primary 1920x1080+0+0\neDP-1 connected\nHDMI-1 connected 3840x2160+0+0",
+                      ENABLED="eDP-1 connected primary 1920x1200+0+0\nHDMI-1 connected 3840x2160+0+0")
+    assert result.returncode == 0 and "trying --auto" in result.stderr
+    assert result.stdout.splitlines() == [
+        "--output DP-1 --off",
+        "--output eDP-1 --mode 1680x1050 --pos 0x0 --primary",
+        "--output eDP-1 --auto --pos 0x0 --primary",
+        "--output HDMI-1 --off",
+    ]
+
+
+@pytest.mark.parametrize(("command", "outputs"), [
+    ("doff", "HDMI-1 connected 1920x1080+0+0"),
+    ("doff", "HDMI-1 connected 1920x1080+0+0\neDP-1 connected"),
+    ("don", "eDP-1 connected 1680x1050+0+0\nDP-1 connected"),
+])
+def test_monitor_does_not_disable_live_output_without_active_replacement(command, outputs):
+    result = run_tool("monitor", command, MONITOR_STUBS, OUTPUTS=outputs)
+    assert result.returncode != 0 and result.stderr
+    assert "--off" not in result.stdout
 
 
 VOLUME_STUBS = """

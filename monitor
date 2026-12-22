@@ -50,65 +50,83 @@ reload-awesome () {
     pkill -USR1 -x xtrlock-pam
 }
 
-# Connected external outputs (DisplayPort/HDMI), in xrandr order.
-get-ext-dev () {
-    xrandr | grep -E '(^DP|HDMI).* connected' | cut -d' ' -f1
-}
-
-# Name of the connected builtin output (eDP).
-get-builtin-dev () {
-    xrandr | grep -E '(^eDP).* connected' | cut -d' ' -f1
-}
-
-# Disconnected outputs that still hold a mode/CRTC (ghosts after undocking
-# with the external monitor still on).
-get-stale-devs () {
-    xrandr | awk '/^(DP|HDMI)/ && / disconnected [0-9]+x[0-9]+\+/ {print $1}'
-}
-
-builtin-on () {
-    xrandr --output "$(get-builtin-dev)" --mode "$BUILTIN_RES" --pos 0x0 --primary --fb "$BUILTIN_RES"
-}
-
-builtin-off () {
-    xrandr --output "$(get-builtin-dev)" --off
-}
-
-external-on () {
-    local EXTERNAL_RES output
-    output=$(get-ext-dev | head -n1)
-    if [[ -z "$output" ]]; then
-        echo "monitor: no external display connected" >&2
+# Read connection and active-mode information from the same xrandr snapshot.
+declare -A active
+read-outputs () {
+    local snapshot name state geometry after_primary _
+    if ! snapshot=$(xrandr) || [[ -z $snapshot ]]; then
+        echo "monitor: cannot query displays" >&2
         return 1
     fi
-    EXTERNAL_RES=$(get_external_res)
-    if [[ "$EXTERNAL_RES" == auto ]]; then
-        xrandr --output "$output" --auto
-    else
-        xrandr --output "$output" --mode "$EXTERNAL_RES"
+    panel=
+    externals=()
+    stale=()
+    active=()
+    while read -r name state geometry after_primary _; do
+        [[ $name == eDP* || $name == DP* || $name == HDMI* ]] || continue
+        [[ $geometry == primary ]] && geometry=$after_primary
+        if [[ $state == connected ]]; then
+            if [[ $name == eDP* ]]; then
+                panel=$name
+            else
+                externals+=("$name")
+            fi
+            if [[ $geometry =~ ^[0-9]+x[0-9]+[+-] ]]; then active[$name]=$geometry; fi
+        elif [[ $state == disconnected && $name != eDP* && $geometry =~ ^[0-9]+x[0-9]+[+-] ]]; then
+            stale+=("$name")
+        fi
+    done <<< "$snapshot"
+    return 0
+}
+
+enable-output () {
+    local output=$1 mode=$2
+    shift 2
+    if [[ $mode != auto ]]; then
+        if xrandr --output "$output" --mode "$mode" "$@"; then
+            read-outputs || return 1
+            [[ -n ${active[$output]} ]] && return 0
+        fi
+        echo "monitor: cannot enable $mode on $output; trying --auto" >&2
+    fi
+    xrandr --output "$output" --auto "$@" || return 1
+    read-outputs || return 1
+    if [[ -z ${active[$output]} ]]; then
+        echo "monitor: $output is not active" >&2
+        return 1
     fi
 }
 
-# Turn off the connected external output and any stale ghost outputs.
-external-off () {
-    local d
-    for d in $(get-ext-dev) $(get-stale-devs); do
-        xrandr --output "$d" --off
-    done
-}
-
-# Dock mode: external monitor on, builtin off — only if an external output
-# is actually connected — then restart awesome so it picks up the change.
-external-on-builtin-off () {
-    external-on && builtin-off && reload-awesome
-}
-
-# Undock mode: builtin on, external off, then restart awesome.
-external-off-bulitin-on () {
-    # external first so ghost outputs release their CRTC; don't chain with &&
-    external-off
-    builtin-on
-    reload-awesome
+apply-layout () {
+    local action=$1 output
+    case $action in
+        external|don)
+            if [[ -z ${externals[0]} ]]; then
+                echo "monitor: no external display connected" >&2
+                return 1
+            fi
+            enable-output "${externals[0]}" "$(get_external_res)" || return 1
+            if [[ $action == don && -n $panel && -n ${active[$panel]} ]]; then
+                xrandr --output "$panel" --off || return 1
+            fi
+            ;;
+        integrated|doff)
+            if [[ -z $panel ]]; then
+                echo "monitor: no builtin display connected" >&2
+                return 1
+            fi
+            # Release ghost CRTCs first, but keep live displays until the panel is active.
+            for output in "${stale[@]}"; do
+                xrandr --output "$output" --off || return 1
+            done
+            enable-output "$panel" "$BUILTIN_RES" --pos 0x0 --primary || return 1
+            if [[ $action == doff ]]; then
+                for output in "${externals[@]}"; do
+                    xrandr --output "$output" --off || return 1
+                done
+            fi
+            ;;
+    esac
 }
 
 # Watch DRM hotplug events and dock/undock automatically. Only reacts when
@@ -116,14 +134,16 @@ external-off-bulitin-on () {
 # changes we make ourselves (which emit more events) can't cause a loop.
 watch-dock () {
     local last=0 now=0 line
-    [[ -n "$(get-ext-dev)" ]] && last=1
+    read-outputs || return 1
+    [[ -n ${externals[0]} ]] && last=1
     udevadm monitor --udev --subsystem-match=drm | while read -r line; do
         [[ "$line" == *change* ]] || continue
         # debounce: let the burst of events settle, then drain the pipe
         sleep 2
         while read -r -t 0.2 line; do :; done
         now=0
-        [[ -n "$(get-ext-dev)" ]] && now=1
+        read-outputs || continue
+        [[ -n ${externals[0]} ]] && now=1
         [[ $now == "$last" ]] && continue
         last=$now
         if [[ $now == 1 ]]; then "$0" don; else "$0" doff; fi
@@ -132,12 +152,7 @@ watch-dock () {
 
 case $1 in
     watch) watch-dock; exit;;
-    external) external-on; exit;;
-    e) external-on; exit;;
-    don) external-on-builtin-off; exit;;
-    doff) external-off-bulitin-on; exit;;
-    integrated) builtin-on; exit;;
-    i) builtin-on; exit;;
-    b) builtin-on; exit;;
-    d) builtin-on; exit;;
+    external|e) read-outputs && apply-layout external; exit;;
+    don|doff) read-outputs && apply-layout "$1" && reload-awesome; exit;;
+    integrated|i|b|d) read-outputs && apply-layout integrated; exit;;
 esac

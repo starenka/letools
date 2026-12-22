@@ -41,7 +41,9 @@ monitor watch          # daemon: run don/doff when the external output (dock) co
 ```
 
 `external` and `don` enable the first connected external display in `xrandr` order and leave other
-external displays untouched. `doff` disables all external displays.
+external displays untouched. `doff` releases stale outputs and enables the panel before disabling
+live external displays. Both switch directions verify the replacement is active before turning off
+the previous display. If a configured resolution fails, `monitor` warns and tries `xrandr --auto`.
 
 `watch` listens to udev DRM hotplug events (`udevadm monitor`), debounces them
 and only acts when the external-connected state actually changes. It needs

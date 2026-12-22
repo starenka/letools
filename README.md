@@ -271,6 +271,7 @@ project-file templates (`.dir-locals.el`, `.envrc`). `wk` is a stdlib-only `uv r
 eval "$(wk setup zsh)"                       # in .zshrc: defines workon, wk wrapper, completion
 
 wk init foo                                 # ./foo + .venv (py 3.14) + registry + .dir-locals.el/.envrc from templates, then workon
+wk init ~/projects/foo                      # create missing parents and register as foo
 wk init foo -p 3.12 --init --install httpx  # specific interpreter, `uv init --bare`, packages
 wk init                                     # in an existing dir: register it, create .venv if missing
 wk init foo . -r requirements.txt           # name != dir name; pyproject.toml => `uv sync`
@@ -285,6 +286,9 @@ wk doctor
 
 `workon`/`wo` are shell functions (from `wk setup`) because only your shell can change its own cwd
 and environment; everything else is the plain `wk` program.
+
+`wk init DIR` creates missing directories and uses the final path component as the project name.
+Use `wk init NAME DIR` to choose a different name, or `wk init` alone for the current directory.
 
 `wk init` requires Git. It creates a normal Git repository in the project directory unless the
 directory is already in a repository. Existing repositories are reused, including when registering

@@ -173,12 +173,18 @@ def test_workon_without_args_lists_when_no_fzf(shell, env, sh):
 
 @pytest.mark.parametrize("shell", SHELLS)
 def test_wk_new_then_workon(shell, env, sh):
-    r = sh(
-        shell,
-        'cd /tmp; wk init fresh /tmp/wkshell-fresh-dir-test; echo "$PWD|$VIRTUAL_ENV|$WK_PROJECT"; rm -rf /tmp/wkshell-fresh-dir-test',
-        expect_rc=0,
-    )
-    assert r.stdout.strip() == "/tmp/wkshell-fresh-dir-test|/tmp/wkshell-fresh-dir-test/.venv|fresh"
+    r = sh(shell, 'wk init fresh nested/dir && echo "$PWD|$VIRTUAL_ENV|$WK_PROJECT"', expect_rc=0)
+    project = env.projects / "nested/dir"
+    assert r.stdout.strip() == f"{project}|{project}/.venv|fresh"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("path", ["~/projects/foo", "'~/projects/foo'"])
+def test_init_home_path_creates_and_activates_by_basename(shell, env, sh, path):
+    r = sh(shell, f'wk init {path} --bare && echo "$PWD|$WK_PROJECT"', expect_rc=0)
+    project = env.root / "home/projects/foo"
+    assert r.stdout.strip() == f"{project}|foo"
+    assert env.registry() == {"foo": str(project)}
 
 
 @pytest.mark.parametrize("shell", SHELLS)

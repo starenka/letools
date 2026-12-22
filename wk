@@ -11,7 +11,7 @@ and activates `<dir>/.venv` if there is one, so it works for non-Python projects
 too. (It has to be a function: a child process can't change your shell's cwd.)
 
     wk setup [zsh|bash]                      print shell integration (eval it)
-    wk init [NAME] [DIR] [options]           create/register a project and initialize Git if needed
+    wk init [[NAME] DIR] [options]           create/register a project and initialize Git if needed
     wk ls [--names]                          list projects
     wk show NAME                             details of one project
     wk path [NAME]                           print project dir (default: current)
@@ -347,19 +347,16 @@ def install_template(project: Path, name: str, kind: str, force: bool = False) -
 
 
 def new_target(a: argparse.Namespace) -> tuple[str, Path]:
-    """Project name and absolute directory from the positionals of `wk init [NAME] [DIR]`."""
-    cwd = Path.cwd()
-    if a.name and a.dir is None and (os.sep in a.name or a.name[0] in ".~"):
-        # `wk init ~/.emacs.d` / `wk init .emacs.d`: a lone existing dir is the DIR; name = its basename
-        as_dir = Path(os.path.abspath(cwd / Path(a.name).expanduser()))
-        if as_dir.is_dir():
-            return as_dir.name, as_dir
-    if a.name is None:
-        if a.dir:
-            raise WkError("DIR needs a NAME")
-        return cwd.name, cwd
-    project = Path(a.dir).expanduser() if a.dir else cwd / a.name
-    return a.name, Path(os.path.abspath(cwd / project))
+    """A lone positional is the directory; only NAME DIR overrides its basename."""
+    directory = a.dir if a.dir is not None else a.name
+    if directory == "":
+        raise WkError("invalid project name or directory: empty string")
+    try:
+        project = Path(os.path.abspath(Path(directory or ".").expanduser()))
+    except RuntimeError as exc:
+        raise WkError(str(exc)) from None
+    name = a.name if a.dir is not None and a.name is not None else project.name
+    return name, project
 
 
 def python_args(project: Path, requested: str | None) -> list[str]:
@@ -457,7 +454,10 @@ def cmd_init(a: argparse.Namespace) -> int:
         raise WkError(f"{project} exists and is not a directory")
 
     created_dir = not project.exists()
-    project.mkdir(parents=True, exist_ok=True)
+    try:
+        project.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise WkError(f"cannot create {project}: {exc.strerror}") from None
     try:
         if not a.bare:
             setup_python(project, a)
@@ -820,6 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "examples:\n"
             "  wk init foo                  new project ./foo with a .venv, then workon it\n"
+            "  wk init ~/projects/foo       create missing directories and register as foo\n"
             "  wk init                      register the current directory under its own name\n"
             "  workon foo                  cd + activate (no argument: pick with fzf, '-': previous project)\n"
             "  wk alias foo f              a second name for the same project\n"
@@ -834,8 +835,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("init", help="create/adopt a project; bootstraps Git, .venv, .envrc, .dir-locals.el")
-    s.add_argument("name", nargs="?", help="project name (default: current dir name)")
-    s.add_argument("dir", nargs="?", help="project dir (default: ./NAME, or cwd when NAME is omitted)")
+    s.add_argument("name", nargs="?", metavar="NAME_OR_DIR", help="directory, or explicit name if DIR follows")
+    s.add_argument("dir", nargs="?", metavar="DIR", help="project directory; missing parents are created")
     s.add_argument("-p", "--python", help=f"interpreter for uv venv (default: .python-version, else {DEFAULT_PYTHON})")
     s.add_argument("--bare", action="store_true", help="skip Python setup; still initialize Git and install templates")
     s.add_argument("--init", action="store_true", help="run `uv init --bare` if there is no pyproject.toml")

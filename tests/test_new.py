@@ -45,27 +45,26 @@ def test_new_explicit_dir(env, tmp_path):
     assert (d / ".venv").is_dir()
 
 
-def test_new_dir_without_name_is_an_error(env, capsys):
-    assert env.run("init", "--bare") == 0  # name from cwd is fine
-    # `wk init` can't take DIR without NAME: argparse positional order guarantees this
-    # (name is first), covered by cmd_init's guard when called programmatically
-    import argparse
+def test_init_creates_missing_parents_and_infers_name(env):
+    assert env.run("init", "some projects/nested/foo/") == 0
+    project = env.projects / "some projects/nested/foo"
+    assert env.registry() == {"foo": str(project)}
+    assert (project / ".venv/bin/activate").is_file()
+    assert (project / ".git").is_dir()
 
-    ns = argparse.Namespace(
-        name=None,
-        dir="x",
-        bare=True,
-        init=False,
-        install=None,
-        requirements=None,
-        python=None,
-        force=False,
-        no_sync=False,
-        no_emacs=False,
-    )
-    assert env.wk.main.__module__  # silence linters
-    with pytest.raises(env.wk.WkError):
-        env.wk.cmd_init(ns)
+
+def test_inferred_name_conflict_does_not_create_parents(env, capsys):
+    assert env.run("init", "foo", "--bare") == 0
+    assert env.run("init", "nested/foo", "--bare") == 1
+    assert "already registered" in capsys.readouterr().err
+    assert not (env.projects / "nested").exists()
+
+
+def test_init_parent_is_a_file(env, capsys):
+    (env.projects / "file").write_text("keep")
+    assert env.run("init", "file/foo", "--bare") == 1
+    assert "cannot create" in capsys.readouterr().err
+    assert env.registry() == {}
 
 
 def test_new_bare_has_no_venv_no_uv_but_gets_templates(env):
@@ -132,10 +131,16 @@ def test_force_repoints(env, tmp_path):
     assert env.registry() == {"foo": str(other)}
 
 
-@pytest.mark.parametrize("bad", ["a/b", "a b", "", ".last"])
+@pytest.mark.parametrize("bad", ["a b", "", ".last", "nested/bad name"])
 def test_invalid_names(env, bad, capsys):
     assert env.run("init", bad, "--bare") == 1
     assert "invalid project name" in capsys.readouterr().err
+
+
+def test_explicit_name_cannot_be_a_path(env, capsys):
+    assert env.run("init", "a/b", "project", "--bare") == 1
+    assert "invalid project name" in capsys.readouterr().err
+    assert not (env.projects / "project").exists()
 
 
 def test_dirs_with_dots_in_name_are_fine(env):

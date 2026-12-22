@@ -90,7 +90,7 @@ def test_xdg_default_is_dot_config(env, monkeypatch):
 def test_installed_files_are_excluded_locally_in_git_repos(env, capsys):
     proj = env.projects / "p"
     git_init(proj)
-    env.run("init", "p", "--bare", cwd=env.projects)
+    assert env.run("init", "p", "--bare", cwd=env.projects) == 0
     assert excluded(proj)[-2:] == ["/.dir-locals.el", "/.envrc"]
     assert "added to .git/info/exclude" in capsys.readouterr().err
     status = subprocess.run(
@@ -116,9 +116,13 @@ def test_not_excluded_when_file_pre_existed(env):
     assert "/.dir-locals.el" in excluded(proj)
 
 
-def test_no_git_no_exclude(env):
-    env.run("init", "p", "--bare")
-    assert not (env.projects / "p" / ".git").exists()
+@pytest.mark.parametrize("options", [(), ("--bare",)])
+def test_init_creates_git_worktree_before_installing_templates(env, options):
+    assert env.run("init", "p", *options) == 0
+    proj = env.projects / "p"
+    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=proj, text=True)
+    assert root.strip() == str(proj.resolve())
+    assert excluded(proj)[-2:] == ["/.dir-locals.el", "/.envrc"]
 
 
 def test_exclude_file_without_trailing_newline_and_missing_info_dir(env):
@@ -138,8 +142,10 @@ def test_exclude_file_without_trailing_newline_and_missing_info_dir(env):
 def test_subdir_project_inside_repo_is_not_touched(env):
     repo = env.projects / "repo"
     git_init(repo)
-    env.run("init", "sub", repo / "sub", "--bare")
-    assert excluded(repo) == [l for l in excluded(repo) if not l.startswith("/.")]
+    before = excluded(repo)
+    assert env.run("init", "sub", repo / "sub", "--bare") == 0
+    assert not (repo / "sub" / ".git").exists()
+    assert excluded(repo) == before
 
 
 # ---- `wk template` -------------------------------------------------------------------

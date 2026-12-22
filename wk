@@ -11,7 +11,7 @@ and activates `<dir>/.venv` if there is one, so it works for non-Python projects
 too. (It has to be a function: a child process can't change your shell's cwd.)
 
     wk setup [zsh|bash]                      print shell integration (eval it)
-    wk init [NAME] [DIR] [options]           create/register a project
+    wk init [NAME] [DIR] [options]           create/register a project and initialize Git if needed
     wk ls [--names]                          list projects
     wk show NAME                             details of one project
     wk path [NAME]                           print project dir (default: current)
@@ -415,8 +415,31 @@ def setup_python(project: Path, a: argparse.Namespace) -> None:
         raise
 
 
+def ensure_git(project: Path) -> None:
+    """Reuse a repository at or above PROJECT, otherwise initialize one in PROJECT."""
+    try:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            cwd=project,
+            env={**os.environ, "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            return
+        # Git also exits 128 for broken worktrees and ownership errors. Don't nest a repo on those.
+        if probe.returncode != 128 or not probe.stderr.startswith("fatal: not a git repository ("):
+            raise WkError(f"cannot check Git repository at {project}: {probe.stderr.strip()}")
+        subprocess.run(["git", "init", "--quiet"], cwd=project, check=True)
+    except FileNotFoundError:
+        raise WkError("`git` not found (install Git to use `wk init`)") from None
+    except subprocess.CalledProcessError as exc:
+        raise WkError(f"`git init` failed in {project} (exit {exc.returncode})") from None
+
+
 def cmd_init(a: argparse.Namespace) -> int:
-    """`wk init`: create or adopt a project directory, set up its venv, register it, install templates."""
+    """`wk init`: create or adopt a project, set up Python and Git, register it, install templates."""
     if a.name in ("zsh", "bash") and not a.dir:  # an old `eval "$(wk init zsh)"` must not silently make a project
         raise WkError(
             f"`wk init {a.name}` is now `wk setup {a.name}` (to make a project of that name: wk init {a.name} DIR)"
@@ -438,6 +461,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     try:
         if not a.bare:
             setup_python(project, a)
+        ensure_git(project)
     except BaseException:
         if created_dir:
             try:
@@ -789,7 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Keep a named list of project directories and jump between them.\n"
             "\n"
             "`workon NAME` (or `wo NAME`) cd's into a project and activates its .venv. `wk init` creates or adopts\n"
-            "a project: makes its uv .venv, registers it, and bootstraps .envrc and .dir-locals.el from templates\n"
+            "a project: sets up Git and its uv .venv, registers it, and installs .envrc and .dir-locals.el\n"
             "(only if they don't exist yet). `workon` is a shell function, set up\n"
             'once with: eval "$(wk setup zsh)"'
         ),
@@ -809,11 +833,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("shell", nargs="?", choices=["zsh", "bash"])
     s.set_defaults(fn=cmd_setup)
 
-    s = sub.add_parser("init", help="create/adopt a project; bootstraps .venv, .envrc, .dir-locals.el")
+    s = sub.add_parser("init", help="create/adopt a project; bootstraps Git, .venv, .envrc, .dir-locals.el")
     s.add_argument("name", nargs="?", help="project name (default: current dir name)")
     s.add_argument("dir", nargs="?", help="project dir (default: ./NAME, or cwd when NAME is omitted)")
     s.add_argument("-p", "--python", help=f"interpreter for uv venv (default: .python-version, else {DEFAULT_PYTHON})")
-    s.add_argument("--bare", action="store_true", help="no venv; just register the directory")
+    s.add_argument("--bare", action="store_true", help="skip Python setup; still initialize Git and install templates")
     s.add_argument("--init", action="store_true", help="run `uv init --bare` if there is no pyproject.toml")
     s.add_argument("--install", nargs="+", metavar="PKG", help="install packages into the venv")
     s.add_argument("-r", "--requirements", metavar="FILE", help="install from requirements file")

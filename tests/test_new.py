@@ -94,11 +94,27 @@ def test_existing_venv_is_kept_and_only_registered(env):
 
 
 def test_rerun_is_idempotent(env):
-    env.run("init", "foo")
+    assert env.run("init", "foo") == 0
     before = (env.projects / "foo" / ".dir-locals.el").read_text()
-    env.run("init", "foo")
+    assert env.run("init", "foo") == 0
     assert len([c for c in env.uv_calls() if c["argv"][0] == "venv"]) == 1
     assert (env.projects / "foo" / ".dir-locals.el").read_text() == before
+
+
+def test_missing_git_does_not_register_project(env, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(env.root / "bin"))
+    assert env.run("init", "p", "--bare") == 1
+    assert "`git` not found" in capsys.readouterr().err
+    assert env.registry() == {}
+    assert not (env.projects / "p").exists()
+
+
+def test_broken_parent_repository_does_not_create_nested_repo(env, capsys):
+    (env.projects / ".git").write_text("gitdir: missing\n")
+    assert env.run("init", "p", "--bare") == 1
+    assert "cannot check Git repository" in capsys.readouterr().err
+    assert env.registry() == {}
+    assert not (env.projects / "p").exists()
 
 
 def test_name_conflict_refused_before_creating_anything(env, capsys, tmp_path):

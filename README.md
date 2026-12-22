@@ -274,7 +274,7 @@ wk init foo                                 # ./foo + .venv (py 3.14) + registry
 wk init foo -p 3.12 --init --install httpx  # specific interpreter, `uv init --bare`, packages
 wk init                                     # in an existing dir: register it, create .venv if missing
 wk init foo . -r requirements.txt           # name != dir name; pyproject.toml => `uv sync`
-wk init docs --bare                         # register only (no venv, no uv); templates still installed
+wk init docs --bare                         # Git and templates, no venv or uv
 
 workon foo | wo foo | workon | workon -    # cd + activate; fzf picker; previous project (none: just deactivate)
 wk cd | wk path [NAME] | wk ls | wk show NAME | wk rename OLD NEW | wk rm NAME [--venv]
@@ -286,6 +286,10 @@ wk doctor
 `workon`/`wo` are shell functions (from `wk setup`) because only your shell can change its own cwd
 and environment; everything else is the plain `wk` program.
 
+`wk init` requires Git. It creates a normal Git repository in the project directory unless the
+directory is already in a repository. Existing repositories are reused, including when registering
+a subdirectory, so no nested repository is created. `--bare` skips Python setup only.
+
 `wk rm NAME` only unregisters the project. With `--venv`, it deletes a `.venv` directory only if it
 contains both `pyvenv.cfg` and `bin/activate`; otherwise it leaves the directory and registration intact.
 For a `.venv` symlink it removes only the link.
@@ -294,7 +298,8 @@ Registry: `$WK_HOME` (default `~/.local/share/wk`), one symlink `NAME -> project
 The name `.last` is reserved for `wk init` to tell the shell which project to activate.
 `WK_PYTHON` sets the default interpreter. `wk init` also installs `dir-locals.template.el` and
 `envrc.template` as `.dir-locals.el` / `.envrc` (placeholders `{{name}}`, `{{dir}}`), only if the
-file is absent, and adds them to `.git/info/exclude`; skip with `--no-emacs` / `--no-envrc`.
+file is absent, and adds them to `.git/info/exclude` at a repository root (not in a parent repo);
+skip with `--no-emacs` / `--no-envrc`.
 Template lookup: `$WK_DIR_LOCALS` / `$WK_ENVRC`, then `~/.config/wk/{dir-locals.el,envrc}`, then the
 files next to the script. `wk` never runs `direnv allow`.
 Tests: `just test` (fake uv, no network).

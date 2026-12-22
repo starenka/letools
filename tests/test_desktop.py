@@ -78,6 +78,60 @@ def test_monitor_restart_status(reply, lock_rc, error):
     assert error in result.stderr if error else not result.stderr
 
 
+WATCH_STUBS = MONITOR_STUBS + r"""
+exec 3<<< "$SNAPSHOTS"
+sleep() { :; }
+udevadm() { echo "UDEV change (drm)"; return "${UDEV_RC:-0}"; }
+xrandr() {
+    if (( $# )); then echo "$@"; return; fi
+    local snapshot
+    read -r snapshot <&3 || return 1
+    [[ $snapshot != ERROR ]] || return 1
+    echo "${snapshot//|/$'\n'}"
+}
+"""
+
+
+def test_monitor_watch_retries_handoff_when_another_display_remains():
+    snapshots = [
+        "HDMI-1 connected 1920x1080+0+0|DP-1 connected",
+        "DP-1 connected",
+        "DP-1 connected",
+        "DP-1 connected",
+        "DP-1 connected 1920x1080+0+0",
+    ]
+    result = run_tool("monitor", "watch", WATCH_STUBS, SNAPSHOTS="\n".join(snapshots))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["--output DP-1 --auto"] * 2
+
+
+def test_monitor_watch_query_failure_is_not_an_unplug():
+    active = "DP-1 connected 1920x1080+0+0|eDP-1 connected"
+    result = run_tool("monitor", "watch", WATCH_STUBS, SNAPSHOTS=f"{active}\nERROR\n{active}", UDEV_RC="7")
+    assert "cannot query displays" in result.stderr
+    assert result.returncode == 7 and not result.stdout
+
+
+def test_monitor_watch_undock_restores_panel():
+    snapshots = ["DP-1 connected 1920x1080+0+0|eDP-1 connected", "eDP-1 connected",
+                 "eDP-1 connected primary 1680x1050+0+0"]
+    result = run_tool("monitor", "watch", WATCH_STUBS, SNAPSHOTS="\n".join(snapshots))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "--output eDP-1 --mode 1680x1050 --pos 0x0 --primary"
+
+
+def test_monitor_watch_does_not_undo_manual_doff():
+    snapshots = ["DP-1 connected 1920x1080+0+0|eDP-1 connected", "DP-1 connected|eDP-1 connected 1680x1050+0+0"]
+    result = run_tool("monitor", "watch", WATCH_STUBS, SNAPSHOTS="\n".join(snapshots))
+    assert result.returncode == 0 and not result.stdout and not result.stderr
+
+
+def test_monitor_watch_retries_are_bounded_when_display_stays_dark():
+    result = run_tool("monitor", "watch", WATCH_STUBS, SNAPSHOTS="DP-1 connected\n" * 7)
+    assert result.stdout.splitlines() == ["--output DP-1 --auto"] * 3
+    assert "failed after retries" in result.stderr
+
+
 VOLUME_STUBS = """
 pactl() {
     case "$*" in

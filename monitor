@@ -139,24 +139,43 @@ apply-layout () {
     esac
 }
 
-# Watch DRM hotplug events and dock/undock automatically. Only reacts when
-# the external-connected state actually changes, so the xrandr/awesome
-# changes we make ourselves (which emit more events) can't cause a loop.
+# Track the selected connector, not just whether any external is present.
 watch-dock () {
-    local last=0 now=0 line
+    local last selected action line attempt failed_target retry_after=0
     read-outputs || return 1
-    [[ -n ${externals[0]} ]] && last=1
+    last=${externals[0]}
+    set -o pipefail
     udevadm monitor --udev --subsystem-match=drm | while read -r line; do
         [[ "$line" == *change* ]] || continue
         # debounce: let the burst of events settle, then drain the pipe
         sleep 2
         while read -r -t 0.2 line; do :; done
-        now=0
-        read-outputs || continue
-        [[ -n ${externals[0]} ]] && now=1
-        [[ $now == "$last" ]] && continue
-        last=$now
-        if [[ $now == 1 ]]; then "$0" don; else "$0" doff; fi
+        for attempt in 1 2 3; do
+            (( attempt == 1 )) || sleep 1
+            read-outputs || continue
+            selected=${externals[0]}
+            # Respect manual switches unless no usable display remains.
+            if [[ $selected == "$last" ]] && (( ${#active[@]} )); then
+                retry_after=0
+                break
+            fi
+            # Failed xrandr calls can themselves generate another DRM event.
+            if [[ $selected == "$failed_target" ]] && (( SECONDS < retry_after )); then
+                break
+            fi
+            if [[ -n $selected ]]; then action=don; else action=doff; fi
+            if apply-layout "$action"; then
+                last=$selected
+                retry_after=0
+                reload-awesome
+                break
+            fi
+            if (( attempt == 3 )); then
+                echo "monitor: $action failed after retries" >&2
+                failed_target=$selected
+                retry_after=$((SECONDS + 5))
+            fi
+        done
     done
 }
 

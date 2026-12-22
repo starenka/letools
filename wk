@@ -95,6 +95,8 @@ def run_uv(*args: str, cwd: Path | None = None, capture: bool = False) -> str:
         )
     except FileNotFoundError:
         raise WkError(f"`{uv_bin()}` not found (install uv or set WK_UV)") from None
+    except PermissionError as exc:
+        raise WkError(f"cannot run `{' '.join(cmd)}`: {exc.strerror} ({exc.filename})") from None
     if res.returncode != 0:
         detail = (res.stderr or "").strip() if capture else ""
         raise WkError(f"`{' '.join(cmd)}` failed ({res.returncode})" + (f": {detail}" if detail else ""))
@@ -452,6 +454,8 @@ def cmd_init(a: argparse.Namespace) -> int:
         raise WkError(f"project {name!r} already registered -> {os.readlink(link)} (use --force to repoint)")
     if project.exists() and not project.is_dir():
         raise WkError(f"{project} exists and is not a directory")
+    if project.is_dir() and not os.access(project, os.R_OK | os.W_OK | os.X_OK):
+        raise WkError(f"cannot use {project}: Permission denied")
 
     created_dir = not project.exists()
     try:
